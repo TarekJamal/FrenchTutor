@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" role="img" aria-label="كرواسو">
+  <defs>
+    <linearGradient id="gold" x1="0.15" y1="0" x2="0.85" y2="1">
+      <stop offset="0" stop-color="#ffeab0"/>
+      <stop offset="0.28" stop-color="#ffce6b"/>
+      <stop offset="0.62" stop-color="#f7a72f"/>
+      <stop offset="0.86" stop-color="#e08a1c"/>
+      <stop offset="1" stop-color="#c47112"/>
+    </linearGradient>
+    <linearGradient id="beret" x1="0" y1="0" x2="0.4" y2="1">
+      <stop offset="0" stop-color="#4a6fc4"/>
+      <stop offset="1" stop-color="#253c73"/>
+    </linearGradient>
+    <radialGradient id="cheek" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ff8fa3" stop-opacity="0.85"/>
+      <stop offset="1" stop-color="#ff8fa3" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="180%">
+      <feDropShadow dx="0" dy="14" stdDeviation="12" flood-color="#000000" flood-opacity="0.32"/>
+    </filter>
+    <filter id="blur" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="9"/>
+    </filter>
+  </defs>
+
+  <ellipse cx="200" cy="350" rx="108" ry="17" fill="#000000" opacity="0.28" filter="url(#blur)"/>
+
+  <g filter="url(#soft)">
+    <!-- جسم الكرواسون -->
+    <path d="M 56 214
+             C 54 182 78 160 112 166
+             C 146 172 170 176 200 164
+             C 230 176 254 172 288 166
+             C 322 160 346 182 344 214
+             C 342 258 314 300 270 320
+             C 246 331 224 334 200 334
+             C 176 334 154 331 130 320
+             C 86 300 58 258 56 214 Z"
+          fill="url(#gold)" stroke="#8a4c0d" stroke-width="5" stroke-linejoin="round"/>
+
+    <!-- تظليل سفلي -->
+    <path d="M 74 250 C 100 302 148 330 200 334 C 252 330 300 302 326 250 C 300 286 252 306 200 308 C 148 306 100 286 74 250 Z"
+          fill="#b56a12" opacity="0.3"/>
+
+    <!-- خطوط التقسيم -->
+    <g fill="none" stroke="#b96d16" stroke-width="6" stroke-linecap="round" opacity="0.55">
+      <path d="M 118 170 C 112 212 118 268 144 312"/>
+      <path d="M 282 170 C 288 212 282 268 256 312"/>
+      <path d="M 166 168 C 162 192 162 206 164 218"/>
+      <path d="M 234 168 C 238 192 238 206 236 218"/>
+      <path d="M 200 288 C 200 302 200 314 200 326"/>
+    </g>
+
+    <!-- لمعة -->
+    <path d="M 82 218 C 90 198 104 186 122 180" fill="none" stroke="#fff5cf" stroke-width="6" stroke-linecap="round" opacity="0.38"/>
+
+    <!-- الوش -->
+    <ellipse cx="177" cy="236" rx="11" ry="13" fill="#3a2410"/>
+    <ellipse cx="223" cy="236" rx="11" ry="13" fill="#3a2410"/>
+    <circle cx="181" cy="231" r="4.2" fill="#fff8e7"/>
+    <circle cx="227" cy="231" r="4.2" fill="#fff8e7"/>
+    <path d="M 178 261 Q 200 279 222 261" fill="none" stroke="#6b3a0c" stroke-width="5.5" stroke-linecap="round"/>
+    <circle cx="150" cy="258" r="13" fill="url(#cheek)"/>
+    <circle cx="250" cy="258" r="13" fill="url(#cheek)"/>
+
+    <!-- بيريه فرنسي -->
+    <g transform="translate(200 156) rotate(-12)">
+      <ellipse cx="0" cy="0" rx="52" ry="16" fill="url(#beret)" stroke="#1b2f5e" stroke-width="4"/>
+      <path d="M -52 0 C -34 -28 34 -28 52 0" fill="#3f61ad" stroke="#1b2f5e" stroke-width="4"/>
+      <circle cx="5" cy="-21" r="5" fill="#ffc857" stroke="#1b2f5e" stroke-width="2"/>
+      <path d="M -30 -14 C -12 -23 14 -24 32 -17" fill="none" stroke="#7d9ce0" stroke-width="4" stroke-linecap="round" opacity="0.7"/>
+    </g>
+  </g>
+
+  <!-- بريق -->
+  <g fill="#ffe19a">
+    <path d="M 78 118 L 84 134 L 100 140 L 84 146 L 78 162 L 72 146 L 56 140 L 72 134 Z" opacity="0.9"/>
+    <path d="M 330 96 L 334 107 L 345 111 L 334 115 L 330 126 L 326 115 L 315 111 L 326 107 Z" opacity="0.75"/>
+    <path d="M 342 286 L 345 294 L 353 297 L 345 300 L 342 308 L 339 300 L 331 297 L 339 294 Z" opacity="0.6"/>
+  </g>
+</svg>

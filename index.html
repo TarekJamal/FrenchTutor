@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>كرواسو — تعلّم الفرنسية من الصفر</title>
+  <meta name="description" content="كرواسو: تطبيق ممتع لتعلّم اللغة الفرنسية من الصفر بالصوت واللعب. دروس قصيرة، نطق فرنسي، ألعاب، وتحديات يومية." />
+  <meta name="theme-color" content="#070d1a" />
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="assets/icon-180.png" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800;900&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <div class="bg-decor" aria-hidden="true">
+    <span class="blob b1"></span>
+    <span class="blob b2"></span>
+    <span class="blob b3"></span>
+    <span class="grid-overlay"></span>
+  </div>
+
+  <canvas id="confetti" aria-hidden="true"></canvas>
+  <div id="toastWrap" class="toast-wrap" aria-live="polite"></div>
+
+  <header class="topbar">
+    <a class="brand" href="#" data-nav="home" aria-label="كرواسو — الرئيسية">
+      <span class="brand-logo"><img src="assets/mascot.svg" alt="" /></span>
+      <span class="brand-text">
+        <strong>كرواسو</strong>
+        <small>Le français, c'est facile</small>
+      </span>
+    </a>
+
+    <nav class="main-nav" aria-label="التنقل الرئيسي">
+      <button class="nav-btn active" data-nav="home">الرئيسية</button>
+      <button class="nav-btn" data-nav="learn">الدروس</button>
+      <button class="nav-btn" data-nav="dictionary">المعجم</button>
+      <button class="nav-btn" data-nav="achievements">الإنجازات</button>
+      <button class="nav-btn" data-nav="settings">الإعدادات</button>
+    </nav>
+
+    <div class="top-actions">
+      <button class="chip streak-chip" id="streakChip" title="أيام متتالية" aria-label="أيام متتالية">
+        <span class="chip-emoji">🔥</span><span id="topStreak">0</span>
+      </button>
+      <button class="chip xp-chip" id="xpChip" title="نقاط الخبرة" aria-label="نقاط الخبرة">
+        <span class="chip-emoji">⚡</span><span id="topXp">0</span>
+      </button>
+      <button class="icon-btn" id="soundToggle" aria-label="تشغيل أو إيقاف المؤثرات الصوتية" title="المؤثرات الصوتية">🔊</button>
+      <button class="icon-btn" id="themeToggle" aria-label="تبديل المظهر" title="تبديل المظهر">🌙</button>
+    </div>
+  </header>
+
+  <main id="app">
+    <section class="screen active" id="screen-home"></section>
+    <section class="screen" id="screen-learn"></section>
+    <section class="screen" id="screen-dictionary"></section>
+    <section class="screen" id="screen-achievements"></section>
+    <section class="screen" id="screen-settings"></section>
+    <section class="screen" id="screen-alphabet"></section>
+  </main>
+
+  <nav class="bottom-nav" aria-label="التنقل السفلي">
+    <button class="bottom-btn active" data-nav="home"><span>🏠</span><small>الرئيسية</small></button>
+    <button class="bottom-btn" data-nav="learn"><span>📚</span><small>الدروس</small></button>
+    <button class="bottom-btn" data-nav="dictionary"><span>🔎</span><small>المعجم</small></button>
+    <button class="bottom-btn" data-nav="achievements"><span>🏆</span><small>الإنجازات</small></button>
+    <button class="bottom-btn" data-nav="settings"><span>⚙️</span><small>الإعدادات</small></button>
+  </nav>
+
+  <div class="lesson-layer" id="lessonLayer" hidden aria-hidden="true">
+    <div class="lesson-shell">
+      <header class="lesson-head">
+        <button class="icon-btn" id="lessonClose" aria-label="إغلاق الدرس">✕</button>
+        <div class="lesson-progress" aria-hidden="true">
+          <div class="lesson-progress-fill" id="lessonProgressFill"></div>
+        </div>
+        <div class="hearts" id="lessonHearts" aria-label="القلوب المتبقية"></div>
+      </header>
+      <div class="lesson-stage" id="lessonStage"></div>
+    </div>
+  </div>
+
+  <div class="modal-layer" id="modalLayer" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div id="modalBody"></div>
+    </div>
+  </div>
+
+  <script src="js/data.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
