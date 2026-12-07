@@ -74,6 +74,30 @@ window.PhononEngine = (() => {
   let sources = [];
   let pendingEnd = null;
 
+  /* ---------- كاش النطق ----------
+     الصوت المتولّد يُحفظ حسب (الصوت + النص) عشان الكلمات المتكررة
+     تشتغل فوراً من غير إعادة توليد. الحد الأعلى ≈13 ميجا. */
+  const pcmCache = new Map();
+  let pcmCacheSamples = 0;
+  const PCM_CACHE_MAX_SAMPLES = 3.2e6;
+  const PCM_CACHE_MAX_TEXT = 200;
+
+  function rememberPcm(key, pcm) {
+    if (pcmCache.has(key) || pcm.length > PCM_CACHE_MAX_SAMPLES) return;
+    pcmCache.set(key, pcm);
+    pcmCacheSamples += pcm.length;
+    for (const [k, v] of pcmCache) {
+      if (pcmCacheSamples <= PCM_CACHE_MAX_SAMPLES) break;
+      pcmCache.delete(k);
+      pcmCacheSamples -= v.length;
+    }
+  }
+
+  function clearPcmCache() {
+    pcmCache.clear();
+    pcmCacheSamples = 0;
+  }
+
   /* ---------- أدوات ---------- */
   const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
   const mb = (bytes) => (bytes / 1e6).toFixed(1);
@@ -334,6 +358,14 @@ window.PhononEngine = (() => {
     return enabled && !!tts && status.state === "ready";
   }
 
+  // يُستدعى من أول لمسة/ضغطة مفتاح عشان نفتح AudioContext على الموبايل والتابلت.
+  function prime() {
+    const audio = ensureContext();
+    if (audio && audio.state === "suspended") {
+      try { audio.resume(); } catch (_) { /* تجاهل */ }
+    }
+  }
+
   async function speak(text, opts) {
     if (!text || !canSpeak()) return false;
     const options = opts || {};
@@ -349,44 +381,71 @@ window.PhononEngine = (() => {
     pendingEnd = typeof options.onend === "function" ? options.onend : null;
     controller = new AbortController();
 
+    const key = voiceName + "\u0000" + String(text);
+    const sampleRate = tts.sampleRate || 24000;
+
     try {
-      const speech = tts.stream(String(text), {
-        voice: voiceName,
-        signal: controller.signal
-      });
+      // نجمع النطق بالكامل (أو نجيبه من الكاش) ونشغّله كمقطع واحد.
+      // ده يمنع الفجوات والتقطيع على الأجهزة البطيئة، خاصة التابلت.
+      let pcm = pcmCache.get(key);
 
-      let at = audio.currentTime + 0.04;
-      let last = null;
+      if (!pcm) {
+        const parts = [];
+        let total = 0;
+        for await (const chunk of tts.stream(String(text), {
+          voice: voiceName,
+          signal: controller.signal
+        })) {
+          if (mine !== seq) return true;
+          if (!chunk || !chunk.length) continue;
+          parts.push(chunk);
+          total += chunk.length;
+        }
+        if (mine !== seq) return true;
 
-      for await (const pcm of speech) {
-        if (mine !== seq) break;
-        if (!pcm || !pcm.length) continue;
-        const buffer = audio.createBuffer(1, pcm.length, tts.sampleRate || 24000);
-        buffer.getChannelData(0).set(pcm);
-        const src = audio.createBufferSource();
-        src.buffer = buffer;
-        src.playbackRate.value = rate;
-        src.connect(audio.destination);
-        src.start(at);
-        at += buffer.duration / rate;
-        sources.push(src);
-        last = src;
+        if (!total) {
+          const done = pendingEnd;
+          pendingEnd = null;
+          if (done) { try { done(); } catch (_) { /* تجاهل */ } }
+          return true;
+        }
+
+        pcm = new Float32Array(total);
+        let offset = 0;
+        for (const part of parts) {
+          pcm.set(part, offset);
+          offset += part.length;
+        }
+        if (String(text).length <= PCM_CACHE_MAX_TEXT) rememberPcm(key, pcm);
       }
 
       if (mine !== seq) return true;
 
-      if (last) {
-        last.onended = () => {
-          if (mine !== seq) return;
-          const done = pendingEnd;
-          pendingEnd = null;
-          if (done) { try { done(); } catch (_) { /* تجاهل */ } }
-        };
-      } else {
+      // بعض المتصفحات (iOS/تابلت) بتعلّق السياق لو اتفتح من غير لمسة.
+      if (audio.state !== "running") {
+        try {
+          await Promise.race([audio.resume(), new Promise((resolve) => setTimeout(resolve, 180))]);
+        } catch (_) { /* تجاهل */ }
+      }
+      if (mine !== seq) return true;
+
+      const buffer = audio.createBuffer(1, pcm.length, sampleRate);
+      buffer.getChannelData(0).set(pcm);
+
+      const src = audio.createBufferSource();
+      src.buffer = buffer;
+      src.playbackRate.value = rate;
+      src.connect(audio.destination);
+      src.onended = () => {
+        const at = sources.indexOf(src);
+        if (at !== -1) sources.splice(at, 1);
+        if (mine !== seq) return;
         const done = pendingEnd;
         pendingEnd = null;
         if (done) { try { done(); } catch (_) { /* تجاهل */ } }
-      }
+      };
+      src.start();
+      sources.push(src);
       return true;
     } catch (err) {
       if (mine === seq) {
@@ -400,6 +459,7 @@ window.PhononEngine = (() => {
   /* ---------- الواجهة ---------- */
   async function clearModel() {
     stop();
+    clearPcmCache();
     if (tts) {
       try { tts.dispose(); } catch (_) { /* تجاهل */ }
     }
@@ -426,6 +486,7 @@ window.PhononEngine = (() => {
     if (!VOICES_BY_NAME.has(name)) return false;
     if (name === voiceName) return true;
     voiceName = name;
+    clearPcmCache();
     // الصوت الجديد يُحمّل تلقائياً عند أول نطق (≈250KB).
     return true;
   }
@@ -437,6 +498,7 @@ window.PhononEngine = (() => {
     init,
     speak,
     stop,
+    prime,
     unload,
     clearModel,
     cachedBytes,

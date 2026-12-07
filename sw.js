@@ -1,7 +1,7 @@
 /* كرواسو — Service Worker
    استراتيجية network-first مع fallback للكاش، عشان التحديثات تظهر فوراً
    والتطبيق يفضل شغال أوفلاين بعد أول زيارة. */
-const CACHE_NAME = "croassou-v3";
+const CACHE_NAME = "croassou-v4";
 const ASSETS = [
   "./",
   "./index.html",

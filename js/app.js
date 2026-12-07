@@ -1013,7 +1013,7 @@
         <h3>🥐 عن كرواسو</h3>
         <p>رفيقك في أول خطوة مع اللغة الفرنسية.</p>
         <div class="about-box">
-          <b>النسخة 1.1</b> — 9 وحدات، ${ALL_LESSONS.length} درس، وأكثر من ${ALL_ITEMS.length} كلمة وجملة.<br />
+          <b>النسخة 1.2</b> — 9 وحدات، ${ALL_LESSONS.length} درس، وأكثر من ${ALL_ITEMS.length} كلمة وجملة.<br />
           النطق الفرنسي عبر Phonon TTS داخل المتصفح (CC BY-NC 4.0)، مع صوت النظام كاحتياطي. التقدم محفوظ في المتصفح.<br />
           <b>نصيحة:</b> استخدم Chrome أو Edge لأفضل أداء، وثبّت صوت عربي لو عايز تسمع الشرح.<br />
           <b>اختصارات:</b> 1–4 للإجابة، Enter للتالي، Esc للخروج من الدرس.
@@ -2607,7 +2607,12 @@
     });
   }
 
-  document.addEventListener("pointerdown", () => SoundKit.ensure(), { once: true });
+  document.addEventListener("pointerdown", () => {
+    SoundKit.ensure();
+    if (window.PhononEngine && typeof window.PhononEngine.prime === "function") {
+      try { window.PhononEngine.prime(); } catch (_) { /* تجاهل */ }
+    }
+  }, { once: true });
 
   /* ---------- التشغيل ---------- */
   function init() {
