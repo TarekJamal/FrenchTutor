@@ -12,6 +12,18 @@ const Voice = (() => {
   let seq = 0;
   const listeners = [];
 
+  /* مراجع لازم تفضل موجودة طول النطق: كروم على أندرويد بيجمع الـ
+     utterance من الذاكرة (GC) لو مفيش مرجع ليه، وبعد كده الصوت
+     بيقطع بعد أول كلمة. */
+  let currentUtterance = null;
+  let startTimer = 0;
+  let keepAliveTimer = 0;
+
+  function clearTimers() {
+    if (startTimer) { window.clearTimeout(startTimer); startTimer = 0; }
+    if (keepAliveTimer) { window.clearInterval(keepAliveTimer); keepAliveTimer = 0; }
+  }
+
   function refresh() {
     if (!supported) return;
     voices = window.speechSynthesis.getVoices() || [];
@@ -67,34 +79,146 @@ const Voice = (() => {
     }
   }
 
+  /* لما التطبيق يرجع من الخلفية، كروم بيسيب النطق متوقف — نكمّل. */
+  if (typeof document !== "undefined" && document.addEventListener) {
+    document.addEventListener("visibilitychange", () => {
+      if (!supported || document.hidden) return;
+      try {
+        if (window.speechSynthesis.paused) window.speechSynthesis.resume();
+      } catch (_) { /* ignore */ }
+    });
+  }
+
+  /* تقدير مدة النطق بالثواني — للتأكد إن الصوت خلص فعلاً وماتقطعش بدري. */
+  function estimateSeconds(text, rate) {
+    const words = String(text).trim().split(/\s+/).filter(Boolean).length || 1;
+    return (words * 0.42 + 0.3) / Math.max(0.4, rate);
+  }
+
+  /* كروم أحياناً بيسيب طابور النطق متوقف (paused) لوحده، خاصة بعد ما
+     الصفحة تتخفي أو الجهاز يدخل في وضع توفير الطاقة. */
+  function startKeepAlive(mySeq) {
+    if (keepAliveTimer) window.clearInterval(keepAliveTimer);
+    keepAliveTimer = window.setInterval(() => {
+      if (mySeq !== seq) {
+        window.clearInterval(keepAliveTimer);
+        keepAliveTimer = 0;
+        return;
+      }
+      try {
+        const synth = window.speechSynthesis;
+        if (!synth.speaking) {
+          window.clearInterval(keepAliveTimer);
+          keepAliveTimer = 0;
+          return;
+        }
+        if (synth.paused) synth.resume();
+      } catch (_) { /* ignore */ }
+    }, 4000);
+  }
+
+  function speakNow(text, lang, rate, options, mySeq, isRetry) {
+    if (mySeq !== seq) return;
+    const synth = window.speechSynthesis;
+    let u;
+    try { u = new SpeechSynthesisUtterance(text); } catch (_) { return; }
+
+    u.lang = lang;
+    u.rate = rate;
+    u.pitch = options.pitch == null ? 1 : options.pitch;
+    u.volume = 1;
+    const voice = lang.toLowerCase().startsWith("fr") ? pickFr(options.voiceURI) : pickAr();
+    if (voice) u.voice = voice;
+
+    currentUtterance = u;
+    // كل حدث بيتأكد إنه لسه بتاع نفس الـ utterance (مش واحدة قديمة/ملغية).
+    const mineUtterance = () => mySeq === seq && currentUtterance === u;
+    let started = false;
+    let startedAt = 0;
+
+    u.onstart = () => {
+      if (!mineUtterance()) return;
+      started = true;
+      startedAt = Date.now();
+      if (startTimer) { window.clearTimeout(startTimer); startTimer = 0; }
+      startKeepAlive(mySeq);
+    };
+
+    u.onend = () => {
+      if (!mineUtterance()) return;
+      clearTimers();
+      currentUtterance = null;
+
+      // لو النطق خلص بسرعة غير طبيعية يبقى اتقطع — جرّب مرة واحدة.
+      const spokenMs = started ? Date.now() - startedAt : 0;
+      if (!isRetry && started && estimateSeconds(text, rate) > 1.4 && spokenMs < 400) {
+        window.setTimeout(() => speakNow(text, lang, rate, options, mySeq, true), 140);
+        return;
+      }
+      if (typeof options.onend === "function") {
+        try { options.onend(); } catch (_) { /* ignore */ }
+      }
+    };
+
+    u.onerror = (event) => {
+      if (!mineUtterance()) return;
+      const code = (event && event.error) || "";
+      clearTimers();
+      currentUtterance = null;
+
+      // الإلغاء من عندنا مش خطأ.
+      if (code === "interrupted" || code === "canceled") return;
+      if (!isRetry && code !== "not-allowed") {
+        window.setTimeout(() => speakNow(text, lang, rate, options, mySeq, true), 160);
+        return;
+      }
+      if (typeof options.onerror === "function") {
+        try { options.onerror(event); } catch (_) { /* ignore */ }
+      }
+    };
+
+    try {
+      if (synth.paused) synth.resume();
+      synth.speak(u);
+    } catch (_) { return; }
+
+    /* مراقب البداية: لو onstart مجاش خالص في خلال 1.6 ثانية
+       (طابور متعطل) نلغي ونجرّب تاني بدل ما التطبيق يفضل ساكت. */
+    if (startTimer) window.clearTimeout(startTimer);
+    startTimer = window.setTimeout(() => {
+      if (mySeq !== seq || started || currentUtterance !== u) return;
+      try { synth.cancel(); } catch (_) { /* ignore */ }
+      currentUtterance = null;
+      if (!isRetry) speakNow(text, lang, rate, options, mySeq, true);
+      else if (typeof options.onerror === "function") {
+        try { options.onerror(); } catch (_) { /* ignore */ }
+      }
+    }, 1600);
+  }
+
   function speak(text, opts) {
     if (!supported || !text) return false;
     const options = opts || {};
     const lang = options.lang || "fr-FR";
     const rate = Math.min(1.5, Math.max(0.4, options.rate == null ? 0.92 : options.rate));
     const mySeq = ++seq;
+    const synth = window.speechSynthesis;
+
+    let busy = false;
+    try { busy = !!(synth.speaking || synth.pending); } catch (_) { /* ignore */ }
 
     // صوت النظام بياخد مكان Phonon فوراً.
     stopPhonon();
-    try { window.speechSynthesis.cancel(); } catch (_) { /* ignore */ }
+    clearTimers();
+    currentUtterance = null;
+    if (busy) { try { synth.cancel(); } catch (_) { /* ignore */ } }
 
+    // بعد cancel لازم فاصل صغير قبل speak، وإلا كروم على أندرويد بينطق
+    // أول كلمة بس (bug معروف في الـ Web Speech API).
     window.setTimeout(() => {
       if (mySeq !== seq) return;
-      try {
-        const u = new SpeechSynthesisUtterance(String(text));
-        u.lang = lang;
-        u.rate = rate;
-        u.pitch = options.pitch == null ? 1 : options.pitch;
-        u.volume = 1;
-        const voice = lang.toLowerCase().startsWith("fr")
-          ? pickFr(options.voiceURI)
-          : pickAr();
-        if (voice) u.voice = voice;
-        if (typeof options.onend === "function") u.onend = options.onend;
-        if (typeof options.onerror === "function") u.onerror = options.onerror;
-        window.speechSynthesis.speak(u);
-      } catch (_) { /* ignore */ }
-    }, 55);
+      speakNow(String(text), lang, rate, options, mySeq, false);
+    }, busy ? 140 : 60);
 
     return true;
   }
@@ -138,13 +262,22 @@ const Voice = (() => {
        Phonon بينده عليها قبل ما يبدأ عشان مايشتغلش صوتين مع بعض. */
     cancelPending() {
       seq++;
+      clearTimers();
+      currentUtterance = null;
       if (!supported) return;
-      try { window.speechSynthesis.cancel(); } catch (_) { /* ignore */ }
+      try {
+        const synth = window.speechSynthesis;
+        // بنلغي بس لو فعلاً فيه حاجة شغالة: cancel على طابور فاضي
+        // بيخلي كروم على أندرويد يقطع النطق اللي بعده.
+        if (synth.speaking || synth.pending) synth.cancel();
+      } catch (_) { /* ignore */ }
     },
     stop() {
       stopPhonon();
-      if (!supported) return;
       seq++;
+      clearTimers();
+      currentUtterance = null;
+      if (!supported) return;
       try { window.speechSynthesis.cancel(); } catch (_) { /* ignore */ }
     }
   };

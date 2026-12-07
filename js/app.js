@@ -2706,12 +2706,21 @@
     });
   }
 
+  // بنفتح مسار الصوت مع كل لمسة: بعض المتصفحات بتقفله تاني بعد
+  // ما التطبيق يتخفى أو الجهاز يرجع من وضع الخمول.
   document.addEventListener("pointerdown", () => {
     SoundKit.ensure();
     if (window.PhononEngine && typeof window.PhononEngine.prime === "function") {
       try { window.PhononEngine.prime(); } catch (_) { /* تجاهل */ }
     }
-  }, { once: true });
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    if (window.PhononEngine && typeof window.PhononEngine.prime === "function") {
+      try { window.PhononEngine.prime(); } catch (_) { /* تجاهل */ }
+    }
+  });
 
   /* ---------- التشغيل ---------- */
   function init() {

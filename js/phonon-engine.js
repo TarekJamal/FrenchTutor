@@ -73,6 +73,7 @@ window.PhononEngine = (() => {
   let controller = null;
   let sources = [];
   let pendingEnd = null;
+  let playToken = 0;
 
   /* ---------- كاش النطق ----------
      الصوت المتولّد يُحفظ حسب (الصوت + النص) عشان الكلمات المتكررة
@@ -228,42 +229,136 @@ window.PhononEngine = (() => {
     } catch (_) { /* تجاهل */ }
   }
 
-  async function playViaMedia(pcm, sampleRate, rate, mine, options) {
-    const el = ensureMedia();
-    const url = URL.createObjectURL(encodeWav(pcm, sampleRate));
-    let started = false;
+  /* تغيير السرعة قبل التشغيل بدل playbackRate: بعض أجهزة أندرويد
+     بتقطع الصوت أو توقفه بعد أول لحظة لو playbackRate اتنقل من 1. */
+  function timeScale(pcm, rate) {
+    if (!(rate > 0) || Math.abs(rate - 1) < 0.005) return pcm;
+    const outLen = Math.max(1, Math.round(pcm.length / rate));
+    const out = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const pos = i * rate;
+      const i0 = pos | 0;
+      const frac = pos - i0;
+      const a = pcm[i0] || 0;
+      const b = i0 + 1 < pcm.length ? pcm[i0 + 1] : a;
+      out[i] = a + (b - a) * frac;
+    }
+    return out;
+  }
 
-    // اتأكد إن العنصر مش مقفول بصوت من unlock أو تشغيل قديم.
-    el.onended = null;
-    el.onerror = null;
-    try { el.pause(); } catch (_) { /* تجاهل */ }
-    releaseMediaUrl();
-    mediaUrl = url;
+  function playViaMedia(pcm, sampleRate, mine) {
+    return new Promise((resolve) => {
+      let el;
+      try { el = ensureMedia(); } catch (_) { resolve(false); return; }
 
-    el.onended = () => {
+      const token = ++playToken;
+      const playAt = Date.now();
+      let url = null;
+      try { url = URL.createObjectURL(encodeWav(pcm, sampleRate)); } catch (_) { resolve(false); return; }
+
+      let settled = false;
+      let started = false;
+      let lastTime = -1;
+      let lastMove = Date.now();
+      let watchdog = 0;
+
+      const settle = (ok) => {
+        if (settled) return;
+        settled = true;
+        if (watchdog) { window.clearInterval(watchdog); watchdog = 0; }
+        // لو جه تشغيل جديد مكان ده، مانلمسش العنصر ولا نلغي النطق الجديد.
+        const stillMine = mediaUrl === url;
+        if (stillMine) {
+          el.onended = null;
+          el.onerror = null;
+          mediaUrl = null;
+        }
+        try { URL.revokeObjectURL(url); } catch (_) { /* تجاهل */ }
+
+        if (!ok && stillMine) {
+          try { el.pause(); } catch (_) { /* تجاهل */ }
+          try { el.removeAttribute("src"); } catch (_) { /* تجاهل */ }
+          try { el.load(); } catch (_) { /* تجاهل */ }
+        }
+        resolve(ok);
+        if (ok) { allowSleep(); emitEnd(mine); }
+      };
+
+      el.onended = () => settle(true);
+      el.onerror = () => settle(false);
+
+      // اتأكد إن العنصر مش مشغول بحاجة قديمة.
+      try { el.pause(); } catch (_) { /* تجاهل */ }
       releaseMediaUrl();
-      allowSleep();
-      emitEnd(mine);
-    };
-    el.onerror = () => {
-      releaseMediaUrl();
-      allowSleep();
-      if (started && mine === seq && typeof options.onerror === "function") options.onerror();
-    };
-    el.src = url;
-    el.volume = 1;
-    el.playbackRate = clamp(rate, 0.5, 2);
+      mediaUrl = url;
+      el.src = url;
+      el.volume = 1;
+      try { el.playbackRate = 1; } catch (_) { /* تجاهل */ }
+      // من غير time-stretch: خوارزمية الحفاظ على النبرة بتقطع على بعض الأجهزة.
+      try { el.preservesPitch = false; } catch (_) { /* تجاهل */ }
+      try { el.webkitPreservesPitch = false; } catch (_) { /* تجاهل */ }
+
+      el.play().then(() => {
+        if (settled || token !== playToken) return;
+        started = true;
+        lastTime = el.currentTime || 0;
+        lastMove = Date.now();
+      }).catch(() => settle(false));
+
+      /* مراقب: لو الصوت بدأ ووقف من غير ما يخلص (أو play نفسه علّق)،
+         نرجّع false عشان speak يجرّب مسار تاني بدل ما التطبيق يسكت. */
+      watchdog = window.setInterval(() => {
+        if (settled) { window.clearInterval(watchdog); watchdog = 0; return; }
+        if (token !== playToken) { settle(false); return; }
+        if (el.ended) { settle(true); return; }
+        if (!started) {
+          if (Date.now() - playAt > 2500) settle(false);
+          return;
+        }
+        const t = el.currentTime || 0;
+        if (t > lastTime + 0.002) {
+          lastTime = t;
+          lastMove = Date.now();
+          return;
+        }
+        if (el.paused || Date.now() - lastMove > 900) settle(false);
+      }, 250);
+    });
+  }
+
+  /* WebAudio: أدق مسار وأثبت واحد للمقاطع المتولّدة. بيرجّع false
+     لو السياق مقفول على الموبايل عشان نجرّب عنصر الوسائط. */
+  async function playViaWebAudio(pcm, sampleRate, rate, mine) {
+    const audio = ensureContext();
+    if (!audio) return false;
+
+    if (audio.state !== "running") {
+      try {
+        await Promise.race([audio.resume(), new Promise((resolve) => setTimeout(resolve, 220))]);
+      } catch (_) { /* تجاهل */ }
+    }
+    if (mine !== seq) return true;
+    if (audio.state !== "running" && useMediaPlayback()) return false;
 
     try {
-      await el.play();
-      started = true;
+      const buffer = audio.createBuffer(1, pcm.length, sampleRate);
+      buffer.getChannelData(0).set(pcm);
+
+      const src = audio.createBufferSource();
+      src.buffer = buffer;
+      src.playbackRate.value = rate;
+      src.connect(audio.destination);
+      src.onended = () => {
+        const at = sources.indexOf(src);
+        if (at !== -1) sources.splice(at, 1);
+        allowSleep();
+        emitEnd(mine);
+      };
+      sources.push(src);
+      // هامش صغير جداً قبل البدء بيمنع "طقطقة" أول المقطع على بعض الأنظمة.
+      src.start(audio.currentTime + 0.02);
       return true;
     } catch (_) {
-      el.onended = null;
-      el.onerror = null;
-      try { el.pause(); } catch (_) { /* تجاهل */ }
-      try { el.removeAttribute("src"); } catch (_) { /* تجاهل */ }
-      releaseMediaUrl();
       return false;
     }
   }
@@ -535,6 +630,7 @@ window.PhononEngine = (() => {
 
   function stop() {
     seq++;
+    playToken++;
     if (controller) {
       try { controller.abort(); } catch (_) { /* تجاهل */ }
       controller = null;
@@ -555,15 +651,17 @@ window.PhononEngine = (() => {
   }
 
   // يُستدعى من أول لمسة/ضغطة مفتاح عشان نفتح مسار الصوت على الموبايل والتابلت.
+  // بننادي عليها مع كل لمسة (مش مرة واحدة) لأن أندرويد/iOS بيرجعوا يعلّقوا
+  // الصوت بعد ما التطبيق يتخفى أو الجهاز يقفل.
   function prime() {
-    if (useMediaPlayback()) {
-      unlockMedia();
-      return;
-    }
     const audio = ensureContext();
     if (audio && audio.state === "suspended") {
-      try { audio.resume(); } catch (_) { /* تجاهل */ }
+      try {
+        const p = audio.resume();
+        if (p && typeof p.catch === "function") p.catch(() => { /* تجاهل */ });
+      } catch (_) { /* تجاهل */ }
     }
+    if (useMediaPlayback()) unlockMedia();
   }
 
   async function speak(text, opts) {
@@ -631,39 +729,25 @@ window.PhononEngine = (() => {
 
       if (mine !== seq) return true;
 
-      // على الموبايل/التابلت: مسار الوسائط المتوافق أولاً.
-      if (useMediaPlayback()) {
-        const played = await playViaMedia(pcm, sampleRate, rate, mine, options);
-        if (played) return true;
-        if (mine !== seq) return true;
-        // مسار الوسائط فشل — اتأكد إن مفيش حاجة شغالة عليه قبل WebAudio.
-        stopMedia();
+      /* اختيار مسار التشغيل:
+         1) WebAudio لو السياق شغال — أدق وبيشغّل المقطع كامل.
+         2) عنصر <audio> على الموبايل لو WebAudio مقفول.
+         3) محاولة أخيرة بـ WebAudio.
+         أي مسار بيرجّع false لو فشل، فبنجرّب اللي بعده بدل ما نسكت. */
+      const preferMedia = useMediaPlayback();
+      let played = false;
+
+      if (!preferMedia || audio.state === "running") {
+        played = await playViaWebAudio(pcm, sampleRate, rate, mine);
       }
-
-      // بعض المتصفحات (iOS/تابلت) بتعلّق السياق لو اتفتح من غير لمسة.
-      if (audio.state !== "running") {
-        try {
-          await Promise.race([audio.resume(), new Promise((resolve) => setTimeout(resolve, 180))]);
-        } catch (_) { /* تجاهل */ }
+      if (!played && mine === seq && preferMedia) {
+        played = await playViaMedia(timeScale(pcm, rate), sampleRate, mine);
+        if (!played) stopMedia();
       }
-      if (mine !== seq) return true;
-
-      const buffer = audio.createBuffer(1, pcm.length, sampleRate);
-      buffer.getChannelData(0).set(pcm);
-
-      const src = audio.createBufferSource();
-      src.buffer = buffer;
-      src.playbackRate.value = rate;
-      src.connect(audio.destination);
-      src.onended = () => {
-        const at = sources.indexOf(src);
-        if (at !== -1) sources.splice(at, 1);
-        allowSleep();
-        emitEnd(mine);
-      };
-      sources.push(src);
-      // هامش صغير جداً قبل البدء بيمنع "طقطقة" أول المقطع على بعض الأنظمة.
-      src.start(audio.currentTime + 0.02);
+      if (!played && mine === seq) {
+        played = await playViaWebAudio(pcm, sampleRate, rate, mine);
+      }
+      if (!played) throw new Error("playback failed");
       return true;
     } catch (err) {
       allowSleep();
