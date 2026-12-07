@@ -14,6 +14,9 @@ const types = {
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".ico": "image/x-icon",
+  ".wasm": "application/wasm",
+  ".gguf": "application/octet-stream",
+  ".safetensors": "application/octet-stream",
   ".md": "text/markdown; charset=utf-8"
 };
 

@@ -181,7 +181,10 @@
         sfx: true,
         theme: "dark",
         voice: "",
-        autoSpeak: true
+        autoSpeak: true,
+        ttsEngine: "auto",
+        phononVoice: "Noémie",
+        setupDone: false
       },
       seenWelcome: false,
       createdAt: Date.now()
@@ -563,16 +566,40 @@
       </div>
     </section>`;
 
-    const voiceHelp = Voice.hasFrench()
-      ? ""
-      : `<div class="voice-banner">
-          <span class="vb-ico">🔈</span>
-          <div class="vb-body">
-            <strong>عايز نطق فرنسي أوضح؟</strong>
-            <small>مفيش صوت فرنسي مثبّت على جهازك. ثبّت حزمة اللغة الفرنسية من إعدادات Windows، أو جرّب Edge للحصول على أصوات أفضل.</small>
-          </div>
-          <button class="btn ghost tiny" data-nav="settings">إعدادات الصوت</button>
-        </div>`;
+    const phonon = window.PhononEngine;
+    let voiceHelp = "";
+    if (state.settings.ttsEngine !== "system") {
+      if (!phonon || !phonon.ready) {
+        if (phonon && phonon.isSupported()) {
+          voiceHelp = `<div class="voice-banner phonon-banner">
+            <span class="vb-ico">🎙️</span>
+            <div class="vb-body">
+              <strong>نطق فرنسي حقيقي جوّه متصفحك</strong>
+              <small>فعّل محرّك Phonon: تحميل مرة واحدة (~75 ميجا) وبعدها بيشتغل أوفلاين. صوت طبيعي حتى لو جهازك مفيهوش صوت فرنسي.</small>
+            </div>
+            <button class="btn primary tiny" data-action="open-setup">فعّل الصوت</button>
+          </div>`;
+        } else if (!Voice.systemHasFrench()) {
+          voiceHelp = `<div class="voice-banner">
+            <span class="vb-ico">🔈</span>
+            <div class="vb-body">
+              <strong>مفيش صوت فرنسي على جهازك</strong>
+              <small>المتصفح ده مش بيدعم تشغيل Phonon. جرّب Chrome أو Edge، أو ثبّت حزمة اللغة الفرنسية من إعدادات النظام.</small>
+            </div>
+            <button class="btn ghost tiny" data-nav="settings">إعدادات الصوت</button>
+          </div>`;
+        }
+      }
+    } else if (!Voice.systemHasFrench()) {
+      voiceHelp = `<div class="voice-banner">
+        <span class="vb-ico">🔈</span>
+        <div class="vb-body">
+          <strong>صوت النظام مفعّل لكن مفيش صوت فرنسي</strong>
+          <small>ثبّت حزمة اللغة الفرنسية من إعدادات Windows، أو ارجع لمحرّك Phonon من الإعدادات.</small>
+        </div>
+        <button class="btn ghost tiny" data-action="open-setup">فعّل Phonon</button>
+      </div>`;
+    }
 
     const dash = `<div class="dash-grid">
       <div class="dash-card daily-card glass">
@@ -840,10 +867,50 @@
   function renderSettings() {
     const frVoices = Voice.getFrVoices();
     const rate = state.settings.rate;
+    const phonon = window.PhononEngine;
+    const pStatus = phonon ? phonon.getStatus() : { state: "unsupported" };
+    const phononReady = !!(phonon && phonon.ready);
+    const phononSupported = !!(phonon && phonon.isSupported());
+    const useSystem = state.settings.ttsEngine === "system";
+    const sizeMb = phonon ? phonon.formatMB(phonon.totalBytes) : "75";
+
     const voiceOptions = frVoices.map((v) => `<option value="${attr(v.voiceURI)}" ${state.settings.voice === v.voiceURI ? "selected" : ""}>${esc(v.name)} (${esc(v.lang)})</option>`).join("");
-    const voiceControl = frVoices.length
+    const systemVoiceControl = frVoices.length
       ? `<select class="select" id="voiceSelect"><option value="">تلقائي — أفضل صوت متاح</option>${voiceOptions}</select>`
       : `<span class="muted" style="font-size:11px;max-width:190px;text-align:end;line-height:1.6">مفيش أصوات فرنسية ظاهرة. جرّب Chrome أو Edge أو ثبّت صوت فرنسي من إعدادات النظام.</span>`;
+
+    const phononVoices = phonon ? phonon.voices : [];
+    const phononVoiceControl = phononReady
+      ? `<select class="select" id="phononVoiceSelect">${phononVoices.map((v) => `<option value="${attr(v.name)}" ${state.settings.phononVoice === v.name ? "selected" : ""}>${esc(v.name)} · ${esc(v.gender)}</option>`).join("")}</select>`
+      : "";
+
+    let engineState = "غير محمّل";
+    let engineDetail = `تحميل مرة واحدة (~${sizeMb} ميجا) وبعدها يشتغل أوفلاين.`;
+    let engineTone = "idle";
+    if (!phononSupported) {
+      engineState = "غير مدعوم";
+      engineDetail = phonon ? phonon.unsupportedReason() : "المتصفح لا يدعم WebAssembly SIMD.";
+      engineTone = "bad";
+    } else if (phononReady) {
+      engineState = "جاهز";
+      const device = pStatus.device === "webgpu" ? "WebGPU" : "المعالج";
+      engineDetail = `نطق فرنسي داخل المتصفح · ${device}${pStatus.threads > 1 ? ` · ${pStatus.threads} خيوط` : ""}`;
+      engineTone = "good";
+    } else if (pStatus.state === "loading" || pStatus.state === "checking" || pStatus.state === "starting") {
+      engineState = `جارٍ التحميل ${Math.round((pStatus.percent || 0) * 100)}%`;
+      engineDetail = `${phonon.formatMB(pStatus.loaded || 0)} من ${phonon.formatMB(pStatus.total || phonon.totalBytes)} ميجا · ${esc(pStatus.file || "")}`;
+      engineTone = "busy";
+    } else if (pStatus.state === "error") {
+      engineState = "تعذّر التحميل";
+      engineDetail = esc(phonon.friendlyError(pStatus.error));
+      engineTone = "bad";
+    }
+
+    const engineAction = phononReady
+      ? `<button class="btn ghost tiny" data-action="phonon-remove" style="color:var(--red)">حذف الموديل</button>`
+      : phononSupported
+        ? `<button class="btn primary tiny" data-action="phonon-load">${pStatus.state === "error" ? "إعادة المحاولة" : "تحميل الموديل"}</button>`
+        : `<button class="btn ghost tiny" data-action="open-setup">التفاصيل</button>`;
 
     $("#screen-settings").innerHTML = `<div class="page-head">
       <div>
@@ -854,11 +921,36 @@
     </div>
     <div class="settings-grid">
       <div class="setting-card glass">
-        <h3>🔊 الصوت والنطق</h3>
-        <p>الصوت شغال من متصفحك مباشرة، مفيش ملفات تحميل.</p>
+        <h3>🎙️ محرّك النطق الفرنسي</h3>
+        <p>Phonon ينطق فرنسي طبيعي داخل متصفحك — بدون سيرفر وبدون إرسال أي نص.</p>
+        <div class="engine-pill ${engineTone}">
+          <span class="dot"></span>
+          <div><b>${engineState}</b><small>${engineDetail}</small></div>
+          ${engineAction}
+        </div>
+        <div class="setting-row">
+          <div><div class="sr-label">محرّك الصوت</div><div class="sr-sub">${phononReady ? "Phonon متاح" : "صوت النظام احتياطي"}</div></div>
+          <div class="engine-seg">
+            <button class="${!useSystem ? "on" : ""}" data-action="tts-engine" data-engine="auto">🎙️ Phonon</button>
+            <button class="${useSystem ? "on" : ""}" data-action="tts-engine" data-engine="system">🔈 النظام</button>
+          </div>
+        </div>
+        ${phononReady ? `<div class="setting-row">
+          <div><div class="sr-label">صوت المعلمة/المعلم</div><div class="sr-sub">${phononVoices.length} صوت فرنسي</div></div>
+          ${phononVoiceControl}
+        </div>` : ""}
+        <div class="setting-row">
+          <div><div class="sr-label">ترخيص الموديل</div><div class="sr-sub">Phonon 40M Multilingual</div></div>
+          <span class="sr-value" style="font-size:11px">CC BY-NC 4.0</span>
+        </div>
+      </div>
+
+      <div class="setting-card glass">
+        <h3>🔊 صوت النظام والسرعة</h3>
+        <p>${phononReady ? "الصوت الاحتياطي لو Phonon متوقف." : "الصوت شغال من متصفحك مباشرة، مفيش ملفات تحميل."}</p>
         <div class="setting-row">
           <div><div class="sr-label">صوت النطق الفرنسي</div><div class="sr-sub">${frVoices.length ? frVoices.length + " صوت متاح" : "لا يوجد صوت فرنسي ظاهر"}</div></div>
-          ${voiceControl}
+          ${systemVoiceControl}
         </div>
         <div class="setting-row">
           <div><div class="sr-label">سرعة النطق</div><div class="sr-sub">أبطأ = أوضح للمبتدئين</div></div>
@@ -921,13 +1013,240 @@
         <h3>🥐 عن كرواسو</h3>
         <p>رفيقك في أول خطوة مع اللغة الفرنسية.</p>
         <div class="about-box">
-          <b>النسخة 1.0</b> — 9 وحدات، ${ALL_LESSONS.length} درس، وأكثر من ${ALL_ITEMS.length} كلمة وجملة.<br />
-          النطق عبر Web Speech API، والتقدم محفوظ في المتصفح.<br />
-          <b>نصيحة:</b> استخدم Chrome أو Edge للحصول على أفضل أصوات فرنسية، وثبّت صوت عربي لو عايز تسمع الشرح.<br />
+          <b>النسخة 1.1</b> — 9 وحدات، ${ALL_LESSONS.length} درس، وأكثر من ${ALL_ITEMS.length} كلمة وجملة.<br />
+          النطق الفرنسي عبر Phonon TTS داخل المتصفح (CC BY-NC 4.0)، مع صوت النظام كاحتياطي. التقدم محفوظ في المتصفح.<br />
+          <b>نصيحة:</b> استخدم Chrome أو Edge لأفضل أداء، وثبّت صوت عربي لو عايز تسمع الشرح.<br />
           <b>اختصارات:</b> 1–4 للإجابة، Enter للتالي، Esc للخروج من الدرس.
         </div>
       </div>
     </div>`;
+  }
+
+  /* ---------- التهيئة (أول تشغيل) ---------- */
+  let setupForced = ""; // "" | "intro" | "error"
+  let lastSetupState = "";
+
+  const setupOpen = () => {
+    const layer = $("#setupLayer");
+    return !!layer && !layer.hidden;
+  };
+
+  function enginePercent(s) {
+    return Math.round(clamp(s.percent || 0, 0, 1) * 100);
+  }
+
+  function setupIntroHtml(phonon, supported) {
+    const sizeMb = phonon ? phonon.formatMB(phonon.totalBytes) : "75";
+    const alert = supported
+      ? ""
+      : `<div class="setup-alert">⚠️ ${esc(phonon ? phonon.unsupportedReason() : "المتصفح لا يدعم تشغيل الصوت المحلي.")}</div>`;
+    const primary = supported
+      ? `<button class="btn primary" data-action="setup-start">يلا نحمّل الصوت 🎙️</button>`
+      : `<button class="btn primary" data-action="setup-skip">استخدم صوت الجهاز</button>`;
+    const secondary = supported
+      ? `<button class="btn ghost" data-action="setup-skip">استخدم صوت الجهاز دلوقتي</button>`
+      : "";
+    return `<div class="setup-card glass">
+      <div class="setup-mascot"><img src="assets/mascot.svg" alt="" /></div>
+      <span class="eyebrow">🥐 تهيئة أول مرة</span>
+      <h2 id="setupTitle">خلّي كرواسو ينطق فرنسي حقيقي</h2>
+      <p class="setup-lead">جهازك مش لازم يكون فيه صوت فرنسي. كرواسو بيحمّل محرّك نطق ذكي مرة واحدة بس، وبعدها بينطق كل كلمة وجملة بصوت فرنسي طبيعي — حتى من غير إنترنت.</p>
+      <ul class="setup-points">
+        <li><b>🎧 نطق واضح</b><span>صوت فرنسي حقيقي للحروف والكلمات والجمل، مش صوت روبوت.</span></li>
+        <li><b>📥 تحميل مرة واحدة (~${sizeMb} ميجا)</b><span>بعد كده الملفات محفوظة على جهازك ومش هتتحمّل تاني.</span></li>
+        <li><b>🔒 خصوصية كاملة</b><span>كل حاجة بتشتغل جوّه المتصفح. مفيش نصوص بتتبعت لأي سيرفر.</span></li>
+        <li><b>📶 أوفلاين</b><span>بعد التحميل الأول، النطق شغال حتى بدون نت.</span></li>
+      </ul>
+      ${alert}
+      <div class="setup-note">ترخيص الموديل: <b>CC BY-NC 4.0</b> (استخدام غير تجاري) · الأصوات: Apache 2.0.</div>
+      <div class="setup-actions">${primary}${secondary}</div>
+      <p class="setup-fine">تقدر تغيّر الاختيار أو تحذف الموديل في أي وقت من الإعدادات.</p>
+    </div>`;
+  }
+
+  function setupProgressHtml(s) {
+    const pct = enginePercent(s);
+    const sizeMb = window.PhononEngine ? window.PhononEngine.formatMB : (n) => (n / 1048576).toFixed(1);
+    return `<div class="setup-card glass setup-progress-card">
+      <div class="setup-mascot small"><img src="assets/mascot.svg" alt="" /></div>
+      <span class="eyebrow">⏳ خطوة واحدة</span>
+      <h2 id="setupTitle">بنحمّل الصوت الفرنسي…</h2>
+      <p class="setup-lead" id="setupProgressFile">${esc(s.file || "بنجهّز الملفات")}</p>
+      <div class="setup-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">
+        <div class="setup-bar-fill" id="setupBarFill" style="width:${pct}%"></div>
+      </div>
+      <div class="setup-meter">
+        <b id="setupPercent">${pct}%</b>
+        <span id="setupMB">${sizeMb(s.loaded || 0)} من ${sizeMb(s.total || 0)} ميجا</span>
+      </div>
+      <p class="setup-fine">${s.cached ? "بنقرأ من الذاكرة المحلية…" : "سيبه شغال… التحميل مرة واحدة بس."}</p>
+      <div class="setup-actions"><button class="btn ghost" data-action="setup-cancel">إلغاء واستخدام صوت الجهاز</button></div>
+    </div>`;
+  }
+
+  function setupReadyHtml(phonon) {
+    const chips = (phonon ? phonon.voices : []).slice(0, 8).map((v) => `<button class="voice-chip ${phonon.voiceName === v.name ? "on" : ""}" data-action="setup-voice" data-voice="${attr(v.name)}">
+      <b>${esc(v.name)}</b><small>${esc(v.gender)} · ${esc(v.note)}</small>
+    </button>`).join("");
+    return `<div class="setup-card glass">
+      <div class="setup-mascot"><img src="assets/mascot.svg" alt="" /></div>
+      <span class="eyebrow">✅ تم</span>
+      <h2 id="setupTitle">صوتك الفرنسي جاهز!</h2>
+      <p class="setup-lead">جرّب النطق، واختار الصوت اللي تحبه. تقدر تغيّره في أي وقت.</p>
+      <button class="btn primary wide" data-action="setup-test">🔊 اسمعنا: <span class="fr">Bonjour ! Bienvenue dans Croassou.</span></button>
+      <div class="setup-sub">اختار الصوت</div>
+      <div class="voice-grid">${chips}</div>
+      <div class="setup-actions"><button class="btn primary" data-action="setup-done">ابدأ التعلم ▶</button></div>
+    </div>`;
+  }
+
+  function setupErrorHtml(s) {
+    return `<div class="setup-card glass">
+      <div class="setup-mascot small"><img src="assets/mascot.svg" alt="" /></div>
+      <span class="eyebrow">⚠️ حصلت مشكلة</span>
+      <h2 id="setupTitle">التحميل مش مكتمل</h2>
+      <p class="setup-lead">${esc(window.PhononEngine ? window.PhononEngine.friendlyError(s.error) : (s.error || ""))}</p>
+      <ul class="setup-points">
+        <li><b>🌐 اطمن على النت</b><span>التحميل محتاج اتصال أول مرة بس.</span></li>
+        <li><b>🛡️ مانع الإعلانات</b><span>ممكن يمنع ملفات الموديل. جرّب توقفه مؤقتاً.</span></li>
+        <li><b>💾 مساحة التخزين</b><span>محتاج حوالي 80 ميجا مساحة فاضية.</span></li>
+      </ul>
+      <div class="setup-actions">
+        <button class="btn primary" data-action="setup-retry">إعادة المحاولة</button>
+        <button class="btn ghost" data-action="setup-skip">استخدم صوت الجهاز</button>
+      </div>
+    </div>`;
+  }
+
+  function renderSetup() {
+    const layer = $("#setupLayer");
+    if (!layer || layer.hidden) return;
+    const shell = $("#setupShell");
+    if (!shell) return;
+    const phonon = window.PhononEngine;
+    const s = phonon ? phonon.getStatus() : { state: "unsupported" };
+    const supported = !!(phonon && phonon.isSupported());
+
+    let html;
+    if (!supported) {
+      html = setupIntroHtml(phonon, false);
+    } else if (s.state === "ready" && setupForced !== "intro") {
+      html = setupReadyHtml(phonon);
+    } else if ((s.state === "checking" || s.state === "loading" || s.state === "starting") && setupForced !== "intro") {
+      html = setupProgressHtml(s);
+    } else if (s.state === "error" && setupForced !== "intro") {
+      html = setupErrorHtml(s);
+    } else {
+      html = setupIntroHtml(phonon, true);
+    }
+    shell.innerHTML = html;
+  }
+
+  function updateSetupProgress(s) {
+    const fill = $("#setupBarFill");
+    if (!fill) return;
+    const pct = enginePercent(s);
+    fill.style.width = pct + "%";
+    const bar = fill.parentElement;
+    if (bar) bar.setAttribute("aria-valuenow", String(pct));
+    const pctEl = $("#setupPercent");
+    if (pctEl) pctEl.textContent = pct + "%";
+    const mbEl = $("#setupMB");
+    if (mbEl && window.PhononEngine) {
+      mbEl.textContent = `${window.PhononEngine.formatMB(s.loaded || 0)} من ${window.PhononEngine.formatMB(s.total || 0)} ميجا`;
+    }
+    const fileEl = $("#setupProgressFile");
+    if (fileEl) fileEl.textContent = s.file || "بنجهّز الملفات";
+  }
+
+  function openSetup(force) {
+    const layer = $("#setupLayer");
+    if (!layer) return;
+    setupForced = force || "";
+    layer.hidden = false;
+    layer.setAttribute("aria-hidden", "false");
+    document.body.classList.add("setup-open");
+    renderSetup();
+    const first = layer.querySelector("button");
+    if (first) { try { first.focus({ preventScroll: true }); } catch (_) { /* تجاهل */ } }
+
+    // لو الموديل محفوظ من تحميل سابق، ابدأ على طول بدل ما نعرض المقدمة.
+    const phonon = window.PhononEngine;
+    if (!force && phonon && phonon.isSupported() && phonon.getStatus().state === "idle") {
+      phonon.cachedBytes().then((info) => {
+        if (!info.complete || !setupOpen() || setupForced) return;
+        startSetupDownload();
+      }).catch(() => { /* تجاهل */ });
+    }
+  }
+
+  function closeSetup(markDone) {
+    const layer = $("#setupLayer");
+    if (!layer) return;
+    layer.hidden = true;
+    layer.setAttribute("aria-hidden", "true");
+    document.body.classList.remove("setup-open");
+    setupForced = "";
+    if (markDone && !state.settings.setupDone) {
+      state.settings.setupDone = true;
+      save();
+    }
+  }
+
+  function startSetupDownload() {
+    const phonon = window.PhononEngine;
+    if (!phonon) return;
+    const now = phonon.getStatus().state;
+    if (now === "checking" || now === "loading" || now === "starting") {
+      setupForced = "";
+      renderSetup();
+      return;
+    }
+    setupForced = "";
+    renderSetup();
+    phonon.init().then(() => {
+      state.settings.ttsEngine = "auto";
+      state.settings.setupDone = true;
+      save();
+      window.PhononEngine.setEnabled(true);
+      setupForced = "";
+      renderSetup();
+      SoundKit.win();
+      window.setTimeout(() => {
+        if (window.PhononEngine && window.PhononEngine.ready) {
+          window.PhononEngine.speak("Bonjour ! Bienvenue dans Croassou.", { rate: 1 });
+        }
+      }, 350);
+    }).catch(() => {
+      renderSetup();
+    });
+  }
+
+  function useSystemEngine(message) {
+    state.settings.ttsEngine = "system";
+    state.settings.setupDone = true;
+    save();
+    if (window.PhononEngine) window.PhononEngine.setEnabled(false);
+    closeSetup(true);
+    if (currentScreen === "settings") renderSettings();
+    else if (currentScreen === "home") renderHome();
+    if (message) toast(message, "info", 3200);
+  }
+
+  function enablePhononEngine() {
+    state.settings.ttsEngine = "auto";
+    save();
+    if (window.PhononEngine) {
+      window.PhononEngine.setEnabled(true);
+      if (window.PhononEngine.ready) {
+        toast("🎙️ Phonon شغال — نطق فرنسي حقيقي", "success", 2400);
+      } else {
+        openSetup();
+        return;
+      }
+    }
+    if (currentScreen === "settings") renderSettings();
+    else if (currentScreen === "home") renderHome();
   }
 
   /* ---------- الأبجدية ---------- */
@@ -2113,6 +2432,72 @@
       case "pronounce":
         startPronounce(el.dataset.fr || "");
         break;
+      case "open-setup":
+        openSetup();
+        break;
+      case "setup-start":
+      case "setup-retry":
+        SoundKit.pop();
+        startSetupDownload();
+        break;
+      case "setup-skip":
+        useSystemEngine("🔈 تمام، هنستخدم صوت الجهاز. تقدر تفعّل Phonon من الإعدادات.");
+        break;
+      case "setup-cancel":
+        useSystemEngine("تم إلغاء التحميل. تقدر تكمّل بعدين من الإعدادات.");
+        break;
+      case "setup-done":
+        closeSetup(true);
+        SoundKit.win();
+        break;
+      case "setup-test":
+        if (window.PhononEngine && window.PhononEngine.ready) {
+          window.PhononEngine.speak("Bonjour ! Bienvenue dans Croassou. C'est parti !", { rate: state.settings.rate });
+        }
+        break;
+      case "setup-voice":
+        if (window.PhononEngine && el.dataset.voice) {
+          window.PhononEngine.setVoice(el.dataset.voice);
+          state.settings.phononVoice = el.dataset.voice;
+          save();
+          renderSetup();
+          window.setTimeout(() => {
+            window.PhononEngine.speak("Bonjour ! Je m'appelle " + el.dataset.voice + ".", { rate: state.settings.rate });
+          }, 120);
+        }
+        break;
+      case "tts-engine":
+        if (window.PhononEngine && window.PhononEngine.ready && el.dataset.engine === "auto") {
+          enablePhononEngine();
+        } else if (el.dataset.engine === "system") {
+          useSystemEngine("🔈 هنستخدم صوت النظام. تقدر ترجع لـ Phonon في أي وقت.");
+        } else {
+          enablePhononEngine();
+        }
+        break;
+      case "phonon-load":
+        openSetup();
+        break;
+      case "phonon-remove":
+        openModal(`<h3>حذف موديل الصوت؟</h3>
+          <p>هيتمسح ملف الصوت الفرنسي (~75 ميجا) من جهازك. تقدر تحمّله تاني في أي وقت، وهنرجع لصوت النظام مؤقتاً.</p>
+          <div class="modal-actions">
+            <button class="btn ghost" data-action="close-modal">إلغاء</button>
+            <button class="btn primary" data-action="confirm-phonon-remove">حذف الموديل</button>
+          </div>`);
+        break;
+      case "confirm-phonon-remove":
+        closeModal();
+        if (window.PhononEngine) {
+          state.settings.ttsEngine = "system";
+          save();
+          window.PhononEngine.clearModel().then(() => {
+            toast("🗑️ تم حذف الموديل. هنستخدم صوت النظام.", "info", 3000);
+            if (currentScreen === "settings") renderSettings();
+            else if (currentScreen === "home") renderHome();
+          });
+        }
+        break;
       default:
         break;
     }
@@ -2138,10 +2523,26 @@
       save();
       Voice.speakFr("Bonjour, bienvenue dans Croassou !", { rate: state.settings.rate });
       toast("تم اختيار الصوت ✅", "success", 1600);
+    } else if (event.target.id === "phononVoiceSelect") {
+      const name = event.target.value;
+      state.settings.phononVoice = name;
+      save();
+      if (window.PhononEngine) {
+        window.PhononEngine.setVoice(name);
+        window.PhononEngine.speak("Bonjour ! Je m'appelle " + name + ".", { rate: state.settings.rate });
+      }
+      toast("🎙️ تم اختيار صوت " + name, "success", 1800);
     }
   });
 
   document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && setupOpen()) {
+      const s = window.PhononEngine ? window.PhononEngine.getStatus() : null;
+      if (s && (s.state === "loading" || s.state === "checking" || s.state === "starting")) return;
+      if (s && s.state === "ready") closeSetup(true);
+      else useSystemEngine("");
+      return;
+    }
     if ((event.key === "Enter" || event.key === " ") && event.target instanceof Element) {
       const roleButton = event.target.closest('[role="button"][data-action]');
       if (roleButton) {
@@ -2216,9 +2617,42 @@
     applyTheme();
     Voice.init();
     SoundKit.setEnabled(state.settings.sfx);
+
+    /* Phonon: تهيئة المحرّك وربط حالة التحميل بالواجهة */
+    const phonon = window.PhononEngine;
+    if (phonon) {
+      phonon.setVoice(state.settings.phononVoice || "Noémie");
+      phonon.setEnabled(state.settings.ttsEngine !== "system");
+      phonon.onChange((s) => {
+        if (setupOpen()) {
+          if (s.state !== lastSetupState) {
+            lastSetupState = s.state;
+            renderSetup();
+          } else {
+            updateSetupProgress(s);
+          }
+        }
+        if (s.state === "ready") {
+          if (currentScreen === "home") renderHome();
+          else if (currentScreen === "settings") renderSettings();
+        }
+      });
+
+      // لو الموديل محفوظ من قبل، شغّله في الخلفية من غير ما نزعج المستخدم.
+      if (state.settings.ttsEngine !== "system" && state.settings.setupDone && phonon.isSupported()) {
+        phonon.cachedBytes().then((info) => {
+          if (info.complete) phonon.init().catch(() => { /* تجاهل — الصوت الاحتياطي شغال */ });
+        }).catch(() => { /* تجاهل */ });
+      }
+    }
+
     updateTop();
     checkAchievements(false);
     showScreen("home");
+
+    if (phonon && !state.settings.setupDone) {
+      window.setTimeout(() => openSetup(), 650);
+    }
 
     Voice.onVoices(() => {
       if (currentScreen === "settings") renderSettings();

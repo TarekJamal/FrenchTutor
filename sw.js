@@ -1,13 +1,14 @@
 /* كرواسو — Service Worker
    استراتيجية network-first مع fallback للكاش، عشان التحديثات تظهر فوراً
    والتطبيق يفضل شغال أوفلاين بعد أول زيارة. */
-const CACHE_NAME = "croassou-v2";
+const CACHE_NAME = "croassou-v3";
 const ASSETS = [
   "./",
   "./index.html",
   "./css/styles.css",
   "./js/data.js",
   "./js/audio.js",
+  "./js/phonon-engine.js",
   "./js/app.js",
   "./assets/icon.svg",
   "./assets/icon-180.png",
@@ -38,6 +39,20 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+
+  // محرّك Phonon (JS + WASM) ثابت: cache-first عشان مايتحمّلش كل مرة.
+  if (url.pathname.includes("/vendor/phonon/")) {
+    event.respondWith(
+      caches.match(request).then((cached) => cached || fetch(request).then((response) => {
+        if (response && response.ok) {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
+        }
+        return response;
+      }))
+    );
+    return;
+  }
 
   event.respondWith(
     fetch(request)

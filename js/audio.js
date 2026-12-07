@@ -88,6 +88,12 @@ const Voice = (() => {
     return true;
   }
 
+  /* Phonon TTS نطق فرنسي داخل المتصفح — الأولوية له لو جاهز ومفعّل. */
+  function phonon() {
+    const engine = window.PhononEngine;
+    return engine && typeof engine.canSpeak === "function" && engine.canSpeak() ? engine : null;
+  }
+
   return {
     supported,
     init,
@@ -95,6 +101,11 @@ const Voice = (() => {
     onVoices,
     speak,
     speakFr(text, opts) {
+      const p = phonon();
+      if (p) {
+        const options = opts || {};
+        return p.speak(text, { rate: options.rate, onend: options.onend, onerror: options.onerror });
+      }
       return speak(text, Object.assign({ lang: "fr-FR" }, opts || {}));
     },
     speakAr(text, opts) {
@@ -104,8 +115,12 @@ const Voice = (() => {
     getFrVoices() { return frVoices.slice(); },
     getArVoices() { return arVoices.slice(); },
     hasArabic() { return arVoices.length > 0; },
-    hasFrench() { return frVoices.length > 0; },
+    hasFrench() { return frVoices.length > 0 || !!phonon(); },
+    systemHasFrench() { return frVoices.length > 0; },
+    usingPhonon() { return !!phonon(); },
     stop() {
+      const p = window.PhononEngine;
+      if (p && typeof p.stop === "function") p.stop();
       if (!supported) return;
       seq++;
       try { window.speechSynthesis.cancel(); } catch (_) { /* ignore */ }
