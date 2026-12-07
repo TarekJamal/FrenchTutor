@@ -95,6 +95,35 @@ const Voice = (() => {
     return (words * 0.42 + 0.3) / Math.max(0.4, rate);
   }
 
+  /* محرّكات TTS اللي بتقطع بعد أول كلمة — سامسونج بالذات مشهورة بكده.
+     على الأجهزة دي بننطق على مقاطع قصيرة من الأول بدل ما نجرب النطق
+     الطويل اللي بيتقطع. */
+  function isFlakyTTS() {
+    try {
+      const ua = navigator.userAgent || "";
+      return /SamsungBrowser|SM-[A-Z0-9]|GT-[A-Z0-9]|SAMSUNG/i.test(ua);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /* تقسيم النص لمقاطع قصيرة — محرّكات TTS اللي بتقطع بعد أول كلمة
+     (Samsung TTS / Samsung Internet) بتعدّي مع المقاطع القصيرة. */
+  function splitForSpeech(text, maxWords) {
+    const size = maxWords > 0 ? maxWords : 6;
+    const clean = String(text).replace(/\s+/g, " ").trim();
+    if (!clean) return [];
+    const sentences = clean.match(/[^.!?…;:]+[.!?…;:]*/g) || [clean];
+    const chunks = [];
+    sentences.forEach((sentence) => {
+      const words = sentence.trim().split(" ").filter(Boolean);
+      for (let i = 0; i < words.length; i += size) {
+        chunks.push(words.slice(i, i + size).join(" "));
+      }
+    });
+    return chunks.length ? chunks : [clean];
+  }
+
   /* كروم أحياناً بيسيب طابور النطق متوقف (paused) لوحده، خاصة بعد ما
      الصفحة تتخفي أو الجهاز يدخل في وضع توفير الطاقة. */
   function startKeepAlive(mySeq) {
@@ -117,18 +146,114 @@ const Voice = (() => {
     }, 4000);
   }
 
-  function speakNow(text, lang, rate, options, mySeq, isRetry) {
-    if (mySeq !== seq) return;
-    const synth = window.speechSynthesis;
-    let u;
-    try { u = new SpeechSynthesisUtterance(text); } catch (_) { return; }
-
+  function createUtterance(text, lang, rate, options) {
+    const u = new SpeechSynthesisUtterance(text);
     u.lang = lang;
     u.rate = rate;
     u.pitch = options.pitch == null ? 1 : options.pitch;
     u.volume = 1;
     const voice = lang.toLowerCase().startsWith("fr") ? pickFr(options.voiceURI) : pickAr();
     if (voice) u.voice = voice;
+    return u;
+  }
+
+  /* نطق النص على مقاطع قصيرة ورا بعض — الطريق الأساسي على سامسونج.
+     كل مقطع عليه مراقب: لو المحرّك سكت من غير ما يبعت onend، نكمّل
+     للمقطع اللي بعده بدل ما التطبيق يفضل ساكت بعد أول كلمة. */
+  function speakChunked(text, lang, rate, options, mySeq) {
+    const synth = window.speechSynthesis;
+    const chunks = splitForSpeech(text, isFlakyTTS() ? 4 : 6);
+    let index = 0;
+    let chunkTimer = 0;
+
+    const clearChunkTimer = () => {
+      if (chunkTimer) { window.clearTimeout(chunkTimer); chunkTimer = 0; }
+    };
+
+    const finish = () => {
+      clearChunkTimer();
+      clearTimers();
+      currentUtterance = null;
+      if (typeof options.onend === "function") {
+        try { options.onend(); } catch (_) { /* ignore */ }
+      }
+    };
+
+    const advance = (delay) => {
+      clearChunkTimer();
+      currentUtterance = null;
+      window.setTimeout(next, delay == null ? 70 : delay);
+    };
+
+    const next = () => {
+      if (mySeq !== seq) { clearChunkTimer(); return; }
+      if (index >= chunks.length) { finish(); return; }
+      const chunk = chunks[index++];
+      let u;
+      try { u = createUtterance(chunk, lang, rate, options); } catch (_) { finish(); return; }
+      currentUtterance = u;
+      let started = false;
+      const mine = () => mySeq === seq && currentUtterance === u;
+
+      u.onstart = () => {
+        if (!mine()) return;
+        started = true;
+        startKeepAlive(mySeq);
+        const expected = estimateSeconds(chunk, rate) * 1000;
+        const startedAt = Date.now();
+        clearChunkTimer();
+        // مراقب التقدم: لو سكت من غير onend نكمّل.
+        chunkTimer = window.setInterval(() => {
+          if (!mine()) { window.clearInterval(chunkTimer); chunkTimer = 0; return; }
+          if (!synth.speaking && !synth.pending) {
+            window.clearInterval(chunkTimer); chunkTimer = 0;
+            advance(60);
+            return;
+          }
+          if (Date.now() - startedAt > expected + 4000) {
+            window.clearInterval(chunkTimer); chunkTimer = 0;
+            try { synth.cancel(); } catch (_) { /* ignore */ }
+            advance(140);
+          }
+        }, 300);
+      };
+
+      u.onend = () => {
+        if (!mine()) return;
+        clearChunkTimer();
+        advance(70);
+      };
+
+      u.onerror = (event) => {
+        if (!mine()) return;
+        const code = (event && event.error) || "";
+        clearChunkTimer();
+        if (code === "interrupted" || code === "canceled") return;
+        advance(70);
+      };
+
+      try {
+        if (synth.paused) synth.resume();
+        synth.speak(u);
+      } catch (_) { advance(70); return; }
+
+      // مراقب البداية: لو onstart ماجاش خالص، نلغي ونكمّل.
+      clearChunkTimer();
+      chunkTimer = window.setTimeout(() => {
+        if (!mine() || started) return;
+        try { synth.cancel(); } catch (_) { /* ignore */ }
+        advance(150);
+      }, 1800);
+    };
+
+    next();
+  }
+
+  function speakNow(text, lang, rate, options, mySeq, attempt) {
+    if (mySeq !== seq) return;
+    const synth = window.speechSynthesis;
+    let u;
+    try { u = createUtterance(text, lang, rate, options); } catch (_) { return; }
 
     currentUtterance = u;
     // كل حدث بيتأكد إنه لسه بتاع نفس الـ utterance (مش واحدة قديمة/ملغية).
@@ -149,10 +274,17 @@ const Voice = (() => {
       clearTimers();
       currentUtterance = null;
 
-      // لو النطق خلص بسرعة غير طبيعية يبقى اتقطع — جرّب مرة واحدة.
+      // لو النطق خلص بسرعة غير طبيعية يبقى اتقطع.
       const spokenMs = started ? Date.now() - startedAt : 0;
-      if (!isRetry && started && estimateSeconds(text, rate) > 1.4 && spokenMs < 400) {
-        window.setTimeout(() => speakNow(text, lang, rate, options, mySeq, true), 140);
+      const tooShort = started && estimateSeconds(text, rate) > 1.4 && spokenMs < 400;
+
+      if (tooShort && attempt === 0) {
+        window.setTimeout(() => speakNow(text, lang, rate, options, mySeq, 1), 140);
+        return;
+      }
+      if (tooShort && attempt === 1) {
+        // محرّك بيعاند (سامسونج): ننطق على مقاطع قصيرة.
+        speakChunked(text, lang, rate, options, mySeq);
         return;
       }
       if (typeof options.onend === "function") {
@@ -168,8 +300,12 @@ const Voice = (() => {
 
       // الإلغاء من عندنا مش خطأ.
       if (code === "interrupted" || code === "canceled") return;
-      if (!isRetry && code !== "not-allowed") {
-        window.setTimeout(() => speakNow(text, lang, rate, options, mySeq, true), 160);
+      if (attempt === 0 && code !== "not-allowed") {
+        window.setTimeout(() => speakNow(text, lang, rate, options, mySeq, 1), 160);
+        return;
+      }
+      if (attempt === 1 && code !== "not-allowed") {
+        speakChunked(text, lang, rate, options, mySeq);
         return;
       }
       if (typeof options.onerror === "function") {
@@ -189,7 +325,7 @@ const Voice = (() => {
       if (mySeq !== seq || started || currentUtterance !== u) return;
       try { synth.cancel(); } catch (_) { /* ignore */ }
       currentUtterance = null;
-      if (!isRetry) speakNow(text, lang, rate, options, mySeq, true);
+      if (attempt === 0) speakNow(text, lang, rate, options, mySeq, 1);
       else if (typeof options.onerror === "function") {
         try { options.onerror(); } catch (_) { /* ignore */ }
       }
@@ -211,14 +347,33 @@ const Voice = (() => {
     stopPhonon();
     clearTimers();
     currentUtterance = null;
-    if (busy) { try { synth.cancel(); } catch (_) { /* ignore */ } }
 
-    // بعد cancel لازم فاصل صغير قبل speak، وإلا كروم على أندرويد بينطق
-    // أول كلمة بس (bug معروف في الـ Web Speech API).
-    window.setTimeout(() => {
-      if (mySeq !== seq) return;
-      speakNow(String(text), lang, rate, options, mySeq, false);
-    }, busy ? 140 : 60);
+    if (isFlakyTTS()) {
+      // سامسونج: من الأول على مقاطع قصيرة — أثبت بكتير من النطق الطويل.
+      if (busy) {
+        try { synth.cancel(); } catch (_) { /* ignore */ }
+        window.setTimeout(() => {
+          if (mySeq !== seq) return;
+          speakChunked(String(text), lang, rate, options, mySeq);
+        }, 140);
+      } else {
+        speakChunked(String(text), lang, rate, options, mySeq);
+      }
+      return true;
+    }
+
+    if (busy) {
+      try { synth.cancel(); } catch (_) { /* ignore */ }
+      // بعد cancel لازم فاصل صغير، وإلا كروم/سامسونج بينطقوا أول كلمة بس.
+      window.setTimeout(() => {
+        if (mySeq !== seq) return;
+        speakNow(String(text), lang, rate, options, mySeq, 0);
+      }, 140);
+    } else {
+      // من غير cancel: ننطق فورًا ونحافظ على إيماءة المستخدم
+      // (مهم جداً على Samsung Internet).
+      speakNow(String(text), lang, rate, options, mySeq, 0);
+    }
 
     return true;
   }

@@ -7,7 +7,7 @@
   const STORAGE_KEY = "croassou_v1";
   const DAILY_GOAL = 50;
   const MAX_HEARTS = 5;
-  const APP_VERSION = "1.4";
+  const APP_VERSION = "1.6";
 
   const LEVELS = [
     { xp: 0, title: "مبتدئ", fr: "Débutant" },
@@ -184,6 +184,7 @@
         voice: "",
         autoSpeak: true,
         ttsEngine: "auto",
+        audioPath: "auto",
         phononVoice: "Noémie",
         setupDone: false
       },
@@ -1007,6 +1008,7 @@
     const phononReady = !!(phonon && phonon.ready);
     const phononSupported = !!(phonon && phonon.isSupported());
     const useSystem = state.settings.ttsEngine === "system";
+    const audioPath = state.settings.audioPath || "auto";
     const sizeMb = phonon ? phonon.formatMB(phonon.totalBytes) : "75";
 
     const voiceOptions = frVoices.map((v) => `<option value="${attr(v.voiceURI)}" ${state.settings.voice === v.voiceURI ? "selected" : ""}>${esc(v.name)} (${esc(v.lang)})</option>`).join("");
@@ -1068,6 +1070,14 @@
           <div class="engine-seg">
             <button class="${!useSystem ? "on" : ""}" data-action="tts-engine" data-engine="auto">🎙️ Phonon</button>
             <button class="${useSystem ? "on" : ""}" data-action="tts-engine" data-engine="system">🔈 النظام</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div><div class="sr-label">طريقة تشغيل الصوت</div><div class="sr-sub">لو الصوت بيقطع، جرّب «الوسائط»</div></div>
+          <div class="engine-seg">
+            <button class="${audioPath === "auto" ? "on" : ""}" data-action="audio-path" data-path="auto">تلقائي</button>
+            <button class="${audioPath === "webaudio" ? "on" : ""}" data-action="audio-path" data-path="webaudio">WebAudio</button>
+            <button class="${audioPath === "media" ? "on" : ""}" data-action="audio-path" data-path="media">الوسائط</button>
           </div>
         </div>
         ${phononReady ? `<div class="setting-row">
@@ -1147,6 +1157,10 @@
         <div class="setting-row">
           <div><div class="sr-label">نسخة التطبيق</div><div class="sr-sub">اللي شغالة عندك دلوقتي</div></div>
           <span class="sr-value">v${APP_VERSION}</span>
+        </div>
+        <div class="setting-row">
+          <div><div class="sr-label">حالة الصوت</div><div class="sr-sub">المحرّك ومسار التشغيل</div></div>
+          <span class="sr-value" style="font-size:11px">${(phononReady && !useSystem) ? "Phonon" : "النظام"} · ${(phonon && phonon.playbackMode === "media") ? "الوسائط" : "WebAudio"}</span>
         </div>
         <div class="setting-row">
           <div><div class="sr-label">تحميل آخر نسخة</div><div class="sr-sub">بدون مسح التقدم أو الصوت</div></div>
@@ -2640,6 +2654,15 @@
           enablePhononEngine();
         }
         break;
+      case "audio-path":
+        state.settings.audioPath = el.dataset.path || "auto";
+        save();
+        if (window.PhononEngine && typeof window.PhononEngine.setPlaybackMode === "function") {
+          try { window.PhononEngine.setPlaybackMode(state.settings.audioPath); } catch (_) { /* تجاهل */ }
+        }
+        if (currentScreen === "settings") renderSettings();
+        toast("تم. جرّب تنطق كلمة دلوقتي — لو لسه بيقطع غيّرها للتاني.", "info", 3000);
+        break;
       case "phonon-load":
         openSetup();
         break;
@@ -2811,6 +2834,9 @@
     if (phonon) {
       phonon.setVoice(state.settings.phononVoice || "Noémie");
       phonon.setEnabled(state.settings.ttsEngine !== "system");
+      if (typeof phonon.setPlaybackMode === "function") {
+        phonon.setPlaybackMode(state.settings.audioPath || "auto");
+      }
       phonon.onChange((s) => {
         if (setupOpen()) {
           if (s.state !== lastSetupState) {

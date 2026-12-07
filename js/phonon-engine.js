@@ -110,6 +110,7 @@ window.PhononEngine = (() => {
      WebAudio لأنه أدق وأسرع في البدء.
      يمكن فرض المسار يدوياً: ?audio=media أو ?audio=webaudio */
   let mediaMode = null;
+  let forcedMode = null;
   let media = null;
   let mediaUrl = null;
   let mediaUnlocked = false;
@@ -128,14 +129,26 @@ window.PhononEngine = (() => {
   }
 
   function useMediaPlayback() {
-    if (mediaMode !== null) return mediaMode;
+    // باراميتر الـ URL للتشخيص وبيغلب كل حاجة.
     try {
       const forced = new URLSearchParams(window.location.search).get("audio");
-      if (forced === "media") return (mediaMode = true);
-      if (forced === "webaudio") return (mediaMode = false);
+      if (forced === "media") return true;
+      if (forced === "webaudio") return false;
     } catch (_) { /* تجاهل */ }
+    if (forcedMode !== null) return forcedMode;
+    if (mediaMode !== null) return mediaMode;
     mediaMode = prefersMediaElement();
     return mediaMode;
+  }
+
+  /* اختيار المستخدم لمسار التشغيل من الإعدادات — بيحل مشاكل
+     الأجهزة اللي مسار منها بيقطع (خصوصاً سامسونج). */
+  function setPlaybackMode(mode) {
+    const next = mode === "media" ? true : mode === "webaudio" ? false : null;
+    if (next === forcedMode) return;
+    forcedMode = next;
+    stop();
+    if (useMediaPlayback()) unlockMedia();
   }
 
   function encodeWav(pcm, sampleRate) {
@@ -306,13 +319,16 @@ window.PhononEngine = (() => {
       }).catch(() => settle(false));
 
       /* مراقب: لو الصوت بدأ ووقف من غير ما يخلص (أو play نفسه علّق)،
-         نرجّع false عشان speak يجرّب مسار تاني بدل ما التطبيق يسكت. */
+         نرجّع false عشان speak يجرّب مسار تاني بدل ما التطبيق يسكت.
+         على الأجهزة البطيئة (زي J6) التحميل/التقطيع المؤقت بياخد وقت،
+         فبنصبر أطول قبل ما نعتبره فشل. */
       watchdog = window.setInterval(() => {
         if (settled) { window.clearInterval(watchdog); watchdog = 0; return; }
         if (token !== playToken) { settle(false); return; }
         if (el.ended) { settle(true); return; }
+        if (el.error) { settle(false); return; }
         if (!started) {
-          if (Date.now() - playAt > 2500) settle(false);
+          if (Date.now() - playAt > 6000) settle(false);
           return;
         }
         const t = el.currentTime || 0;
@@ -321,7 +337,11 @@ window.PhononEngine = (() => {
           lastMove = Date.now();
           return;
         }
-        if (el.paused || Date.now() - lastMove > 900) settle(false);
+        if (el.paused) {
+          if (Date.now() - lastMove > 1500) settle(false);
+          return;
+        }
+        if (Date.now() - lastMove > 5000) settle(false);
       }, 250);
     });
   }
@@ -807,6 +827,7 @@ window.PhononEngine = (() => {
     cachedBytes,
     setEnabled,
     setVoice,
+    setPlaybackMode,
     canSpeak,
     onChange(fn) { listeners.push(fn); try { fn(Object.assign({}, status)); } catch (_) { /* تجاهل */ } },
     getStatus() { return Object.assign({}, status); },
