@@ -29,7 +29,11 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))))
+      // بنمسح نسخ التطبيق القديمة بس — كاش موديل Phonon (phonon-tts-v1)
+      // يقعد مكانه عشان المستخدم مايحمّلش 75 ميجا تاني مع كل تحديث.
+      .then((keys) => Promise.all(
+        keys.filter((key) => key.startsWith("croassou-") && key !== CACHE_NAME).map((key) => caches.delete(key))
+      ))
       .then(() => self.clients.claim())
   );
 });

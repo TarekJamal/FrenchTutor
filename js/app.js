@@ -353,6 +353,80 @@
     updateTop();
   }
 
+  /* ---------- تثبيت التطبيق (PWA) ---------- */
+  let deferredInstall = null;
+  let appInstalled = false;
+
+  function isStandalone() {
+    try {
+      if (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) return true;
+      if (navigator.standalone === true) return true;
+    } catch (_) { /* تجاهل */ }
+    return false;
+  }
+
+  function isIosDevice() {
+    const ua = navigator.userAgent || "";
+    if (/iPad|iPhone|iPod/i.test(ua)) return true;
+    return navigator.platform === "MacIntel" && (navigator.maxTouchPoints || 0) > 1;
+  }
+
+  function installAvailable() {
+    return !appInstalled && !isStandalone() && !!(deferredInstall || isIosDevice());
+  }
+
+  function updateInstallUI() {
+    const showInstall = installAvailable();
+    const showInstalled = appInstalled || isStandalone();
+    $$("[data-install]").forEach((el) => { el.hidden = !showInstall; });
+    $$("[data-installed]").forEach((el) => { el.hidden = !showInstalled; });
+  }
+
+  async function promptInstall() {
+    if (appInstalled || isStandalone()) {
+      toast("التطبيق متثبت بالفعل على جهازك ✅", "info", 2400);
+      return;
+    }
+    if (deferredInstall) {
+      try {
+        deferredInstall.prompt();
+        const choice = await deferredInstall.userChoice;
+        if (choice && choice.outcome === "accepted") {
+          deferredInstall = null;
+          updateInstallUI();
+        } else {
+          toast("تقدر تثبّت كرواسو من قائمة المتصفح (⋮) ← «تثبيت التطبيق».", "info", 4200);
+        }
+      } catch (_) {
+        toast("تقدر تثبّت كرواسو من قائمة المتصفح (⋮) ← «تثبيت التطبيق».", "info", 4200);
+      }
+      return;
+    }
+    if (isIosDevice()) {
+      openModal(`<h3>ثبّت كرواسو على الآيفون/الآيباد</h3>
+        <p>افتح التطبيق في <b>Safari</b>، دوس على زرار المشاركة (Share) في شريط المتصفح، وبعدها اختار <b>«إضافة إلى الشاشة الرئيسية»</b>.</p>
+        <div class="modal-actions"><button class="btn primary" data-action="close-modal">تمام</button></div>`);
+      return;
+    }
+    toast("المتصفح ده مش بيدعم التثبيت. جرّب Chrome أو Edge.", "info", 3400);
+  }
+
+  function initInstall() {
+    if (isStandalone()) appInstalled = true;
+    window.addEventListener("beforeinstallprompt", (event) => {
+      event.preventDefault();
+      deferredInstall = event;
+      updateInstallUI();
+    });
+    window.addEventListener("appinstalled", () => {
+      appInstalled = true;
+      deferredInstall = null;
+      updateInstallUI();
+      toast("✅ تم تثبيت كرواسو! افتحه من الشاشة الرئيسية.", "success", 3800);
+    });
+    updateInstallUI();
+  }
+
   let currentScreen = "home";
   function showScreen(name, opts) {
     const screen = ["home", "learn", "dictionary", "achievements", "settings", "alphabet"].includes(name) ? name : "home";
@@ -381,6 +455,7 @@
     else if (name === "achievements") renderAchievements();
     else if (name === "settings") renderSettings();
     else if (name === "alphabet") renderAlphabet();
+    updateInstallUI();
   }
 
   /* ---------- توست ومودال ---------- */
@@ -601,6 +676,15 @@
       </div>`;
     }
 
+    const installBanner = `<div class="voice-banner install-banner" data-install hidden>
+      <span class="vb-ico">📲</span>
+      <div class="vb-body">
+        <strong>ثبّت كرواسو على جهازك</strong>
+        <small>أيقونة على الشاشة الرئيسية، ويفتح على طول من غير المتصفح — أسرع وبيشتغل أوفلاين.</small>
+      </div>
+      <button class="btn primary tiny" data-action="install">تثبيت</button>
+    </div>`;
+
     const dash = `<div class="dash-grid">
       <div class="dash-card daily-card glass">
         <div class="dc-label">🎯 هدف اليوم</div>
@@ -673,7 +757,8 @@
       </button>
     </div>`;
 
-    $("#screen-home").innerHTML = hero + voiceHelp + dash + units + games;
+    $("#screen-home").innerHTML = hero + installBanner + voiceHelp + dash + units + games;
+    updateInstallUI();
   }
 
   /* ---------- صفحة الدروس ---------- */
@@ -997,6 +1082,16 @@
       </div>
 
       <div class="setting-card glass">
+        <h3>📲 التطبيق على جهازك</h3>
+        <p>ثبّت كرواسو على الشاشة الرئيسية: بيفتح أسرع، من غير شريط المتصفح، وبيشتغل أوفلاين.</p>
+        <div class="setting-row" data-install hidden>
+          <div><div class="sr-label">تثبيت التطبيق</div><div class="sr-sub">أيقونة على الشاشة الرئيسية</div></div>
+          <button class="btn primary tiny" data-action="install">تثبيت دلوقتي</button>
+        </div>
+        <div class="about-box" data-installed hidden>✅ كرواسو متثبت على جهازك بالفعل.</div>
+      </div>
+
+      <div class="setting-card glass">
         <h3>📊 تقدمك</h3>
         <p>كل البيانات محفوظة محلياً في المتصفح.</p>
         <div class="setting-row"><div><div class="sr-label">النقاط</div><div class="sr-sub">إجمالي XP</div></div><span class="sr-value">${state.xp} XP</span></div>
@@ -1020,6 +1115,7 @@
         </div>
       </div>
     </div>`;
+    updateInstallUI();
   }
 
   /* ---------- التهيئة (أول تشغيل) ---------- */
@@ -2435,6 +2531,9 @@
       case "open-setup":
         openSetup();
         break;
+      case "install":
+        promptInstall();
+        break;
       case "setup-start":
       case "setup-retry":
         SoundKit.pop();
@@ -2621,6 +2720,7 @@
     if (!Array.isArray(state.stats.pronounced)) state.stats.pronounced = [];
     applyTheme();
     Voice.init();
+    initInstall();
     SoundKit.setEnabled(state.settings.sfx);
 
     /* Phonon: تهيئة المحرّك وربط حالة التحميل بالواجهة */

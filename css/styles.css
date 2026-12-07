@@ -56,6 +56,9 @@
 
 * { box-sizing: border-box; }
 
+/* hidden attribute لازم تغلب أي display من الـ CSS (زي .icon-btn) */
+[hidden] { display: none !important; }
+
 html { scroll-behavior: smooth; }
 
 body {
@@ -473,6 +476,16 @@ h1, h2, h3, h4, p { margin: 0; }
 .voice-banner strong { display: block; font-size: 13px; font-weight: 900; }
 .voice-banner small { display: block; font-size: 11.5px; line-height: 1.65; color: var(--muted); }
 .voice-banner .btn { flex: 0 0 auto; }
+
+/* بانر تثبيت التطبيق — لمسة خضراء مختلفة عن بانر الصوت */
+.install-banner {
+  border-color: rgba(67, 217, 163, 0.3);
+  background: linear-gradient(100deg, rgba(67, 217, 163, 0.1), rgba(91, 140, 255, 0.08));
+}
+.install-banner .vb-ico {
+  background: rgba(67, 217, 163, 0.14);
+  border-color: rgba(67, 217, 163, 0.28);
+}
 
 .dash-grid {
   display: grid;
