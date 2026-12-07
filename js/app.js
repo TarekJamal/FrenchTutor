@@ -7,6 +7,7 @@
   const STORAGE_KEY = "croassou_v1";
   const DAILY_GOAL = 50;
   const MAX_HEARTS = 5;
+  const APP_VERSION = "1.4";
 
   const LEVELS = [
     { xp: 0, title: "مبتدئ", fr: "Débutant" },
@@ -371,8 +372,15 @@
     return navigator.platform === "MacIntel" && (navigator.maxTouchPoints || 0) > 1;
   }
 
+  function isAndroidDevice() {
+    return /Android/i.test(navigator.userAgent || "");
+  }
+
   function installAvailable() {
-    return !appInstalled && !isStandalone() && !!(deferredInstall || isIosDevice());
+    /* الزرار بيظهر على طول طول ما التطبيق مش متثبت.
+       beforeinstallprompt مش كل المتصفحات بتبعته (وأحياناً مش بيوصل
+       خالص)، فمينفعش نعلّق ظهور الزرار عليه. */
+    return !appInstalled && !isStandalone();
   }
 
   function updateInstallUI() {
@@ -405,10 +413,52 @@
     if (isIosDevice()) {
       openModal(`<h3>ثبّت كرواسو على الآيفون/الآيباد</h3>
         <p>افتح التطبيق في <b>Safari</b>، دوس على زرار المشاركة (Share) في شريط المتصفح، وبعدها اختار <b>«إضافة إلى الشاشة الرئيسية»</b>.</p>
+        <p class="muted">ملحوظة: لازم تكون فاتحه من Safari — التثبيت مش بيشتغل من متصفحات تانية على iOS.</p>
         <div class="modal-actions"><button class="btn primary" data-action="close-modal">تمام</button></div>`);
       return;
     }
-    toast("المتصفح ده مش بيدعم التثبيت. جرّب Chrome أو Edge.", "info", 3400);
+    if (isAndroidDevice()) {
+      openModal(`<h3>ثبّت كرواسو على الأندرويد</h3>
+        <p>افتح التطبيق في <b>Chrome</b> أو <b>Edge</b>، وبعدها:</p>
+        <p>١. دوس على قائمة المتصفح <b>⋮</b> فوق.<br />
+           ٢. اختار <b>«تثبيت التطبيق»</b> أو <b>«إضافة إلى الشاشة الرئيسية»</b>.</p>
+        <p class="muted">لو الخيار مش موجود: اتأكد إنك على Chrome/Edge وافتح الصفحة على طول من غير ما تكون في وضع التصفح المتخفي.</p>
+        <div class="modal-actions"><button class="btn primary" data-action="close-modal">تمام</button></div>`);
+      return;
+    }
+    openModal(`<h3>ثبّت كرواسو على جهازك</h3>
+      <p>على الكمبيوتر: دوس على أيقونة التثبيت (⊕ أو شاشة صغيرة) في شريط عنوان المتصفح، أو من القائمة <b>⋮</b> اختار <b>«تثبيت التطبيق»</b>.</p>
+      <p>على الموبايل: افتح التطبيق من <b>Chrome</b> واختار <b>«إضافة إلى الشاشة الرئيسية»</b> من القائمة.</p>
+      <div class="modal-actions"><button class="btn primary" data-action="close-modal">تمام</button></div>`);
+  }
+
+  /* ---------- تحديث التطبيق من غير ما نمسح التقدم أو موديل الصوت ---------- */
+  let updating = false;
+
+  async function forceUpdate(btn) {
+    if (updating) return;
+    updating = true;
+    if (btn) { btn.disabled = true; btn.textContent = "بنحدّث…"; }
+    toast("🔄 بنجيب آخر نسخة… تقدمك وموديل الصوت محفوظين.", "info", 4200);
+
+    try {
+      if ("serviceWorker" in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((reg) => reg.unregister()));
+      }
+    } catch (_) { /* تجاهل */ }
+
+    try {
+      if (window.caches) {
+        const keys = await caches.keys();
+        // كاش ملفات التطبيق بس — phonon-tts-v1 ممنوع يتمسح.
+        await Promise.all(keys.filter((k) => k.startsWith("croassou-")).map((k) => caches.delete(k)));
+      }
+    } catch (_) { /* تجاهل */ }
+
+    const url = new URL(window.location.href);
+    url.searchParams.set("v", String(Date.now()));
+    window.location.replace(url.toString());
   }
 
   function initInstall() {
@@ -1092,6 +1142,19 @@
       </div>
 
       <div class="setting-card glass">
+        <h3>🔄 تحديث التطبيق</h3>
+        <p>لو نزلت نسخة جديدة ومش ظاهرة عندك، دوس تحديث. تقدمك وموديل الصوت محفوظين زي ما هما.</p>
+        <div class="setting-row">
+          <div><div class="sr-label">نسخة التطبيق</div><div class="sr-sub">اللي شغالة عندك دلوقتي</div></div>
+          <span class="sr-value">v${APP_VERSION}</span>
+        </div>
+        <div class="setting-row">
+          <div><div class="sr-label">تحميل آخر نسخة</div><div class="sr-sub">بدون مسح التقدم أو الصوت</div></div>
+          <button class="btn primary tiny" data-action="force-update">تحديث</button>
+        </div>
+      </div>
+
+      <div class="setting-card glass">
         <h3>📊 تقدمك</h3>
         <p>كل البيانات محفوظة محلياً في المتصفح.</p>
         <div class="setting-row"><div><div class="sr-label">النقاط</div><div class="sr-sub">إجمالي XP</div></div><span class="sr-value">${state.xp} XP</span></div>
@@ -1108,7 +1171,7 @@
         <h3>🥐 عن كرواسو</h3>
         <p>رفيقك في أول خطوة مع اللغة الفرنسية.</p>
         <div class="about-box">
-          <b>النسخة 1.2</b> — 9 وحدات، ${ALL_LESSONS.length} درس، وأكثر من ${ALL_ITEMS.length} كلمة وجملة.<br />
+          <b>النسخة ${APP_VERSION}</b> — 9 وحدات، ${ALL_LESSONS.length} درس، وأكثر من ${ALL_ITEMS.length} كلمة وجملة.<br />
           النطق الفرنسي عبر Phonon TTS داخل المتصفح (CC BY-NC 4.0)، مع صوت النظام كاحتياطي. التقدم محفوظ في المتصفح.<br />
           <b>نصيحة:</b> استخدم Chrome أو Edge لأفضل أداء، وثبّت صوت عربي لو عايز تسمع الشرح.<br />
           <b>اختصارات:</b> 1–4 للإجابة، Enter للتالي، Esc للخروج من الدرس.
@@ -2534,6 +2597,9 @@
       case "install":
         promptInstall();
         break;
+      case "force-update":
+        forceUpdate(el);
+        break;
       case "setup-start":
       case "setup-retry":
         SoundKit.pop();
@@ -2720,6 +2786,14 @@
     if (window.PhononEngine && typeof window.PhononEngine.prime === "function") {
       try { window.PhononEngine.prime(); } catch (_) { /* تجاهل */ }
     }
+    // كل مرة التطبيق يرجع للواجهة، اسأل عن نسخة جديدة من الـ Service Worker.
+    try {
+      if (navigator.serviceWorker && navigator.serviceWorker.getRegistration) {
+        navigator.serviceWorker.getRegistration()
+          .then((reg) => { if (reg) reg.update(); })
+          .catch(() => { /* تجاهل */ });
+      }
+    } catch (_) { /* تجاهل */ }
   });
 
   /* ---------- التشغيل ---------- */
@@ -2781,9 +2855,26 @@
       }, 900);
     }
 
+    if (window.console && console.info) console.info("[croassou] v" + APP_VERSION);
+
     if ("serviceWorker" in navigator && /^https?:$/.test(window.location.protocol)) {
+      const wasControlled = !!navigator.serviceWorker.controller;
       window.addEventListener("load", () => {
-        navigator.serviceWorker.register("sw.js").catch(() => { /* تجاهل */ });
+        /* updateViaCache: "none" بيمنع المتصفح من استخدام نسخة sw.js قديمة
+           من كاش HTTP — وده كان بيخلي التحديثات متوصلش للموبايل. */
+        navigator.serviceWorker.register("sw.js", { updateViaCache: "none" })
+          .then((reg) => { try { reg.update(); } catch (_) { /* تجاهل */ } })
+          .catch(() => { /* تجاهل */ });
+      });
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (!wasControlled || window.__croassouReloading) return;
+        // مانعملش reload وسط تحميل الموديل (75 ميجا) — هياخد التحديث بعدين.
+        try {
+          const st = window.PhononEngine && window.PhononEngine.getStatus();
+          if (st && (st.state === "loading" || st.state === "starting")) return;
+        } catch (_) { /* تجاهل */ }
+        window.__croassouReloading = true;
+        window.location.reload();
       });
     }
   }
