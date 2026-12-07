@@ -102,6 +102,187 @@ window.PhononEngine = (() => {
   const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
   const mb = (bytes) => (bytes / 1e6).toFixed(1);
 
+  /* ---------- مسار التشغيل ----------
+     على الموبايل والتابلت بنشغّل الصوت من خلال <audio> (مسار الوسائط
+     الرسمي في النظام): بيحترم Audio Focus، ومايتأثرش بتعليق WebAudio،
+     وبيشتغل كويس مع قفل الشاشة وتعدد التطبيقات. على الكمبيوتر نفضل
+     WebAudio لأنه أدق وأسرع في البدء.
+     يمكن فرض المسار يدوياً: ?audio=media أو ?audio=webaudio */
+  let mediaMode = null;
+  let media = null;
+  let mediaUrl = null;
+  let mediaUnlocked = false;
+  let mediaUnlockUrl = null;
+  let wakeLock = null;
+
+  function prefersMediaElement() {
+    try {
+      const ua = navigator.userAgent || "";
+      if (/Android|iPhone|iPad|iPod|Mobile|Tablet/i.test(ua)) return true;
+      const coarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+      return coarse && (navigator.maxTouchPoints || 0) > 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function useMediaPlayback() {
+    if (mediaMode !== null) return mediaMode;
+    try {
+      const forced = new URLSearchParams(window.location.search).get("audio");
+      if (forced === "media") return (mediaMode = true);
+      if (forced === "webaudio") return (mediaMode = false);
+    } catch (_) { /* تجاهل */ }
+    mediaMode = prefersMediaElement();
+    return mediaMode;
+  }
+
+  function encodeWav(pcm, sampleRate) {
+    const samples = pcm.length;
+    const buffer = new ArrayBuffer(44 + samples * 2);
+    const view = new DataView(buffer);
+    const write = (offset, text) => {
+      for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
+    };
+    write(0, "RIFF");
+    view.setUint32(4, 36 + samples * 2, true);
+    write(8, "WAVE");
+    write(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    write(36, "data");
+    view.setUint32(40, samples * 2, true);
+    let offset = 44;
+    for (let i = 0; i < samples; i++) {
+      const s = Math.max(-1, Math.min(1, pcm[i]));
+      view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      offset += 2;
+    }
+    return new Blob([view], { type: "audio/wav" });
+  }
+
+  function ensureMedia() {
+    if (!media) {
+      media = new Audio();
+      media.preload = "auto";
+      media.setAttribute("playsinline", "");
+    }
+    return media;
+  }
+
+  function releaseMediaUrl() {
+    if (mediaUrl) {
+      try { URL.revokeObjectURL(mediaUrl); } catch (_) { /* تجاهل */ }
+      mediaUrl = null;
+    }
+  }
+
+  function stopMedia() {
+    if (media) {
+      try { media.pause(); } catch (_) { /* تجاهل */ }
+      media.onended = null;
+      media.onerror = null;
+      try { media.removeAttribute("src"); } catch (_) { /* تجاهل */ }
+    }
+    releaseMediaUrl();
+    if (mediaUnlockUrl) {
+      try { URL.revokeObjectURL(mediaUnlockUrl); } catch (_) { /* تجاهل */ }
+      mediaUnlockUrl = null;
+    }
+  }
+
+  // تشغيل صامت قصير عند أول لمسة: يفتح مسار الوسائط على أندرويد/iOS
+  // عشان النطق التلقائي بعد كده يشتغل من غير ما المتصفح يمنعه.
+  function unlockMedia() {
+    if (mediaUnlocked) return;
+    const el = ensureMedia();
+    try {
+      mediaUnlockUrl = URL.createObjectURL(encodeWav(new Float32Array(800), 8000));
+      el.src = mediaUnlockUrl;
+      el.volume = 0;
+      el.play().then(() => {
+        mediaUnlocked = true;
+        try { el.pause(); } catch (_) { /* تجاهل */ }
+        el.volume = 1;
+        if (mediaUnlockUrl) {
+          try { URL.revokeObjectURL(mediaUnlockUrl); } catch (_) { /* تجاهل */ }
+          mediaUnlockUrl = null;
+        }
+      }).catch(() => {
+        el.volume = 1;
+        if (mediaUnlockUrl) {
+          try { URL.revokeObjectURL(mediaUnlockUrl); } catch (_) { /* تجاهل */ }
+          mediaUnlockUrl = null;
+        }
+      });
+    } catch (_) { /* تجاهل */ }
+  }
+
+  async function playViaMedia(pcm, sampleRate, rate, mine, options) {
+    const el = ensureMedia();
+    const url = URL.createObjectURL(encodeWav(pcm, sampleRate));
+    let started = false;
+
+    try { el.pause(); } catch (_) { /* تجاهل */ }
+    releaseMediaUrl();
+    mediaUrl = url;
+
+    el.onended = () => {
+      releaseMediaUrl();
+      allowSleep();
+      emitEnd(mine);
+    };
+    el.onerror = () => {
+      releaseMediaUrl();
+      allowSleep();
+      if (started && mine === seq && typeof options.onerror === "function") options.onerror();
+    };
+    el.src = url;
+    el.playbackRate = clamp(rate, 0.5, 2);
+
+    try {
+      await el.play();
+      started = true;
+      return true;
+    } catch (_) {
+      el.onended = null;
+      el.onerror = null;
+      releaseMediaUrl();
+      return false;
+    }
+  }
+
+  /* ---------- إبقاء الشاشة صاحية أثناء النطق ---------- */
+  async function keepAwake() {
+    if (wakeLock || !navigator.wakeLock) return;
+    try {
+      wakeLock = await navigator.wakeLock.request("screen");
+      wakeLock.addEventListener("release", () => { wakeLock = null; });
+    } catch (_) {
+      wakeLock = null;
+    }
+  }
+
+  function allowSleep() {
+    const lock = wakeLock;
+    wakeLock = null;
+    if (lock) {
+      try { lock.release(); } catch (_) { /* تجاهل */ }
+    }
+  }
+
+  function emitEnd(mine) {
+    if (mine !== seq) return;
+    const done = pendingEnd;
+    pendingEnd = null;
+    if (done) { try { done(); } catch (_) { /* تجاهل */ } }
+  }
+
   function emit() {
     listeners.forEach((fn) => {
       try { fn(Object.assign({}, status)); } catch (_) { /* تجاهل */ }
@@ -351,6 +532,8 @@ window.PhononEngine = (() => {
       try { src.stop(); } catch (_) { /* تجاهل */ }
       try { src.disconnect(); } catch (_) { /* تجاهل */ }
     });
+    stopMedia();
+    allowSleep();
     pendingEnd = null;
   }
 
@@ -358,8 +541,12 @@ window.PhononEngine = (() => {
     return enabled && !!tts && status.state === "ready";
   }
 
-  // يُستدعى من أول لمسة/ضغطة مفتاح عشان نفتح AudioContext على الموبايل والتابلت.
+  // يُستدعى من أول لمسة/ضغطة مفتاح عشان نفتح مسار الصوت على الموبايل والتابلت.
   function prime() {
+    if (useMediaPlayback()) {
+      unlockMedia();
+      return;
+    }
     const audio = ensureContext();
     if (audio && audio.state === "suspended") {
       try { audio.resume(); } catch (_) { /* تجاهل */ }
@@ -380,6 +567,7 @@ window.PhononEngine = (() => {
     const mine = ++seq;
     pendingEnd = typeof options.onend === "function" ? options.onend : null;
     controller = new AbortController();
+    keepAwake();
 
     const key = voiceName + "\u0000" + String(text);
     const sampleRate = tts.sampleRate || 24000;
@@ -404,9 +592,8 @@ window.PhononEngine = (() => {
         if (mine !== seq) return true;
 
         if (!total) {
-          const done = pendingEnd;
-          pendingEnd = null;
-          if (done) { try { done(); } catch (_) { /* تجاهل */ } }
+          emitEnd(mine);
+          allowSleep();
           return true;
         }
 
@@ -420,6 +607,13 @@ window.PhononEngine = (() => {
       }
 
       if (mine !== seq) return true;
+
+      // على الموبايل/التابلت: مسار الوسائط المتوافق أولاً.
+      if (useMediaPlayback()) {
+        const played = await playViaMedia(pcm, sampleRate, rate, mine, options);
+        if (played) return true;
+        if (mine !== seq) return true;
+      }
 
       // بعض المتصفحات (iOS/تابلت) بتعلّق السياق لو اتفتح من غير لمسة.
       if (audio.state !== "running") {
@@ -439,15 +633,14 @@ window.PhononEngine = (() => {
       src.onended = () => {
         const at = sources.indexOf(src);
         if (at !== -1) sources.splice(at, 1);
-        if (mine !== seq) return;
-        const done = pendingEnd;
-        pendingEnd = null;
-        if (done) { try { done(); } catch (_) { /* تجاهل */ } }
+        allowSleep();
+        emitEnd(mine);
       };
       src.start();
       sources.push(src);
       return true;
     } catch (err) {
+      allowSleep();
       if (mine === seq) {
         pendingEnd = null;
         if (typeof options.onerror === "function") options.onerror();
@@ -509,6 +702,7 @@ window.PhononEngine = (() => {
     getStatus() { return Object.assign({}, status); },
     get voices() { return VOICES.map((v) => Object.assign({}, v)); },
     get voiceName() { return voiceName; },
+    get playbackMode() { return useMediaPlayback() ? "media" : "webaudio"; },
     get ready() { return !!tts && status.state === "ready"; },
     get error() { return lastError; },
     get totalBytes() { return FILES.weights.size + FILES.config.size + FILES.tokenizer.size + voiceFile(voiceName).size; },
