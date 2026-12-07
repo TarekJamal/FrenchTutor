@@ -184,10 +184,12 @@ window.PhononEngine = (() => {
 
   function stopMedia() {
     if (media) {
-      try { media.pause(); } catch (_) { /* تجاهل */ }
       media.onended = null;
       media.onerror = null;
+      try { media.pause(); } catch (_) { /* تجاهل */ }
       try { media.removeAttribute("src"); } catch (_) { /* تجاهل */ }
+      // load() بيضمن إن أي تشغيل قديم اتلغى فعلاً (مهم على Safari/أندرويد).
+      try { media.load(); } catch (_) { /* تجاهل */ }
     }
     releaseMediaUrl();
     if (mediaUnlockUrl) {
@@ -198,23 +200,26 @@ window.PhononEngine = (() => {
 
   // تشغيل صامت قصير عند أول لمسة: يفتح مسار الوسائط على أندرويد/iOS
   // عشان النطق التلقائي بعد كده يشتغل من غير ما المتصفح يمنعه.
+  // بنستخدم عنصر منفصل تماماً عن عنصر النطق، عشان مايقدرش يوقّف
+  // أو يقطع كلمة بتتقال في نفس اللحظة.
   function unlockMedia() {
     if (mediaUnlocked) return;
-    const el = ensureMedia();
     try {
+      const el = new Audio();
+      el.preload = "auto";
+      el.setAttribute("playsinline", "");
+      el.volume = 0;
       mediaUnlockUrl = URL.createObjectURL(encodeWav(new Float32Array(800), 8000));
       el.src = mediaUnlockUrl;
-      el.volume = 0;
       el.play().then(() => {
         mediaUnlocked = true;
         try { el.pause(); } catch (_) { /* تجاهل */ }
-        el.volume = 1;
+        try { el.removeAttribute("src"); } catch (_) { /* تجاهل */ }
         if (mediaUnlockUrl) {
           try { URL.revokeObjectURL(mediaUnlockUrl); } catch (_) { /* تجاهل */ }
           mediaUnlockUrl = null;
         }
       }).catch(() => {
-        el.volume = 1;
         if (mediaUnlockUrl) {
           try { URL.revokeObjectURL(mediaUnlockUrl); } catch (_) { /* تجاهل */ }
           mediaUnlockUrl = null;
@@ -228,6 +233,9 @@ window.PhononEngine = (() => {
     const url = URL.createObjectURL(encodeWav(pcm, sampleRate));
     let started = false;
 
+    // اتأكد إن العنصر مش مقفول بصوت من unlock أو تشغيل قديم.
+    el.onended = null;
+    el.onerror = null;
     try { el.pause(); } catch (_) { /* تجاهل */ }
     releaseMediaUrl();
     mediaUrl = url;
@@ -243,6 +251,7 @@ window.PhononEngine = (() => {
       if (started && mine === seq && typeof options.onerror === "function") options.onerror();
     };
     el.src = url;
+    el.volume = 1;
     el.playbackRate = clamp(rate, 0.5, 2);
 
     try {
@@ -252,6 +261,8 @@ window.PhononEngine = (() => {
     } catch (_) {
       el.onended = null;
       el.onerror = null;
+      try { el.pause(); } catch (_) { /* تجاهل */ }
+      try { el.removeAttribute("src"); } catch (_) { /* تجاهل */ }
       releaseMediaUrl();
       return false;
     }
@@ -516,7 +527,9 @@ window.PhononEngine = (() => {
     }
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return null;
-    try { ctx = new AC(); } catch (_) { return null; }
+    try { ctx = new AC({ latencyHint: "playback" }); } catch (_) {
+      try { ctx = new AC(); } catch (_) { return null; }
+    }
     return ctx;
   }
 
@@ -569,6 +582,16 @@ window.PhononEngine = (() => {
     controller = new AbortController();
     keepAwake();
 
+    // أوقف نطق صوت النظام لو كان شغال أو مجدول، عشان مايشتغلش الاتنين مع بعض
+    // (ده كان بيسبب تقطيع وصوت غير واضح على الأجهزة اللي فيها صوت فرنسي).
+    try {
+      if (window.Voice && typeof window.Voice.cancelPending === "function") {
+        window.Voice.cancelPending();
+      } else if (typeof window.speechSynthesis !== "undefined") {
+        window.speechSynthesis.cancel();
+      }
+    } catch (_) { /* تجاهل */ }
+
     const key = voiceName + "\u0000" + String(text);
     const sampleRate = tts.sampleRate || 24000;
 
@@ -613,6 +636,8 @@ window.PhononEngine = (() => {
         const played = await playViaMedia(pcm, sampleRate, rate, mine, options);
         if (played) return true;
         if (mine !== seq) return true;
+        // مسار الوسائط فشل — اتأكد إن مفيش حاجة شغالة عليه قبل WebAudio.
+        stopMedia();
       }
 
       // بعض المتصفحات (iOS/تابلت) بتعلّق السياق لو اتفتح من غير لمسة.
@@ -636,8 +661,9 @@ window.PhononEngine = (() => {
         allowSleep();
         emitEnd(mine);
       };
-      src.start();
       sources.push(src);
+      // هامش صغير جداً قبل البدء بيمنع "طقطقة" أول المقطع على بعض الأنظمة.
+      src.start(audio.currentTime + 0.02);
       return true;
     } catch (err) {
       allowSleep();

@@ -58,6 +58,15 @@ const Voice = (() => {
     return sa || arVoices[0];
   }
 
+  /* لازم الصوتين (Phonon وصوت النظام) مايشتغلوش في نفس الوقت:
+     التشغيل المزدوج بيعمل تقطيع وصوت غير واضح. */
+  function stopPhonon() {
+    const p = window.PhononEngine;
+    if (p && typeof p.stop === "function") {
+      try { p.stop(); } catch (_) { /* ignore */ }
+    }
+  }
+
   function speak(text, opts) {
     if (!supported || !text) return false;
     const options = opts || {};
@@ -65,6 +74,8 @@ const Voice = (() => {
     const rate = Math.min(1.5, Math.max(0.4, options.rate == null ? 0.92 : options.rate));
     const mySeq = ++seq;
 
+    // صوت النظام بياخد مكان Phonon فوراً.
+    stopPhonon();
     try { window.speechSynthesis.cancel(); } catch (_) { /* ignore */ }
 
     window.setTimeout(() => {
@@ -104,11 +115,16 @@ const Voice = (() => {
       const p = phonon();
       if (p) {
         const options = opts || {};
+        if (window.console && console.debug) console.debug("[audio] Phonon →", text);
         return p.speak(text, { rate: options.rate, onend: options.onend, onerror: options.onerror });
       }
+      if (window.console && console.debug) console.debug("[audio] System fr-FR →", text);
       return speak(text, Object.assign({ lang: "fr-FR" }, opts || {}));
     },
     speakAr(text, opts) {
+      // من غير صوت عربي مثبت، المتصفح بيقرأ العربي بصوت لغة تانية (فرنسي مثلاً)
+      // وده بيدخل مع النطق الفرنسي ويعمل تشويش. الأفضل نسكت ونبيّن رسالة.
+      if (!arVoices.length) return false;
       return speak(text, Object.assign({ lang: "ar-EG" }, opts || {}));
     },
     getVoices() { return voices.slice(); },
@@ -118,9 +134,15 @@ const Voice = (() => {
     hasFrench() { return frVoices.length > 0 || !!phonon(); },
     systemHasFrench() { return frVoices.length > 0; },
     usingPhonon() { return !!phonon(); },
+    /* إلغاء أي نطق نظام مجدول أو شغال، من غير ما نلمس Phonon.
+       Phonon بينده عليها قبل ما يبدأ عشان مايشتغلش صوتين مع بعض. */
+    cancelPending() {
+      seq++;
+      if (!supported) return;
+      try { window.speechSynthesis.cancel(); } catch (_) { /* ignore */ }
+    },
     stop() {
-      const p = window.PhononEngine;
-      if (p && typeof p.stop === "function") p.stop();
+      stopPhonon();
       if (!supported) return;
       seq++;
       try { window.speechSynthesis.cancel(); } catch (_) { /* ignore */ }
