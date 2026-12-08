@@ -119,29 +119,17 @@ window.PhononEngine = (() => {
   const mb = (bytes) => (bytes / 1e6).toFixed(1);
 
   /* ---------- مسار التشغيل ----------
-     على الموبايل والتابلت بنشغّل الصوت من خلال <audio> (مسار الوسائط
-     الرسمي في النظام): بيحترم Audio Focus، ومايتأثرش بتعليق WebAudio،
-     وبيشتغل كويس مع قفل الشاشة وتعدد التطبيقات. على الكمبيوتر نفضل
-     WebAudio لأنه أدق وأسرع في البدء.
+     الافتراضي بقى WebAudio: على أجهزة سامسونج (زي J6) مسار <audio>
+     كان بيقطع الصوت ويسرق Audio Focus من WebAudio. WebAudio هو
+     اللي أثبت إنه شغال. ممكن المستخدم يختار «الوسائط» يدوياً،
+     وبنستخدمه كاحتياطي لو WebAudio فشل.
      يمكن فرض المسار يدوياً: ?audio=media أو ?audio=webaudio */
-  let mediaMode = null;
   let forcedMode = null;
   let media = null;
   let mediaUrl = null;
   let mediaUnlocked = false;
   let mediaUnlockUrl = null;
   let wakeLock = null;
-
-  function prefersMediaElement() {
-    try {
-      const ua = navigator.userAgent || "";
-      if (/Android|iPhone|iPad|iPod|Mobile|Tablet/i.test(ua)) return true;
-      const coarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
-      return coarse && (navigator.maxTouchPoints || 0) > 0;
-    } catch (_) {
-      return false;
-    }
-  }
 
   function useMediaPlayback() {
     // باراميتر الـ URL للتشخيص وبيغلب كل حاجة.
@@ -151,9 +139,7 @@ window.PhononEngine = (() => {
       if (forced === "webaudio") return false;
     } catch (_) { /* تجاهل */ }
     if (forcedMode !== null) return forcedMode;
-    if (mediaMode !== null) return mediaMode;
-    mediaMode = prefersMediaElement();
-    return mediaMode;
+    return false;
   }
 
   /* اختيار المستخدم لمسار التشغيل من الإعدادات — بيحل مشاكل
@@ -163,7 +149,16 @@ window.PhononEngine = (() => {
     if (next === forcedMode) return;
     forcedMode = next;
     stop();
-    if (useMediaPlayback()) unlockMedia();
+    if (useMediaPlayback()) {
+      unlockMedia();
+    } else {
+      // الرجوع لـ WebAudio: لازم نتأكد إن السياق رجع شغّال بعد ما
+      // مسار الوسائط كان سارق Audio Focus.
+      const audio = ensureContext();
+      if (audio && audio.state !== "running") {
+        try { audio.resume(); } catch (_) { /* تجاهل */ }
+      }
+    }
   }
 
   function encodeWav(pcm, sampleRate) {
@@ -462,6 +457,7 @@ window.PhononEngine = (() => {
     if (mine !== seq) return;
     const done = pendingEnd;
     pendingEnd = null;
+    endAudioKeepAlive();
     if (done) { try { done(); } catch (_) { /* تجاهل */ } }
   }
 
@@ -692,6 +688,7 @@ window.PhononEngine = (() => {
 
   /* ---------- التشغيل ---------- */
   function ensureContext() {
+    if (ctx && ctx.state === "closed") ctx = null;
     if (ctx) {
       if (ctx.state === "suspended") { try { ctx.resume(); } catch (_) { /* تجاهل */ } }
       return ctx;
@@ -702,6 +699,37 @@ window.PhononEngine = (() => {
       try { ctx = new AC(); } catch (_) { return null; }
     }
     return ctx;
+  }
+
+  /* مذبذب صامت شغّال طول فترة النطق عشان أندرويد ما يعلّقش سياق
+     الصوت في وسط الكلام (ده كان بيخلي الصوت يقطع بعد ٣-٤ كلمات أو
+     يتأخر دقيقة كاملة). بيبدأ مع النطق وبيتقفل بعده. */
+  let keepAlive = null;
+  function beginAudioKeepAlive() {
+    // مسار الوسائط مش محتاج سياق WebAudio — ومينفعش الاتنين مع بعض.
+    if (useMediaPlayback()) return;
+    const audio = ensureContext();
+    if (!audio) return;
+    if (audio.state === "suspended") { try { audio.resume(); } catch (_) { /* تجاهل */ } }
+    if (keepAlive) return;
+    try {
+      const osc = audio.createOscillator();
+      const gain = audio.createGain();
+      gain.gain.value = 0.0001;
+      osc.frequency.value = 44;
+      osc.connect(gain);
+      gain.connect(audio.destination);
+      osc.start();
+      keepAlive = { osc, gain };
+    } catch (_) { keepAlive = null; }
+  }
+  function endAudioKeepAlive() {
+    const k = keepAlive;
+    keepAlive = null;
+    if (!k) return;
+    try { k.osc.stop(); } catch (_) { /* تجاهل */ }
+    try { k.osc.disconnect(); } catch (_) { /* تجاهل */ }
+    try { k.gain.disconnect(); } catch (_) { /* تجاهل */ }
   }
 
   function stop() {
@@ -718,6 +746,7 @@ window.PhononEngine = (() => {
       try { src.disconnect(); } catch (_) { /* تجاهل */ }
     });
     stopMedia();
+    endAudioKeepAlive();
     allowSleep();
     pendingEnd = null;
   }
@@ -755,6 +784,8 @@ window.PhononEngine = (() => {
     pendingEnd = typeof options.onend === "function" ? options.onend : null;
     controller = new AbortController();
     keepAwake();
+    // سيب سياق الصوت صاحي طول فترة التوليد والتشغيل.
+    beginAudioKeepAlive();
 
     // أوقف نطق صوت النظام لو كان شغال أو مجدول، عشان مايشتغلش الاتنين مع بعض
     // (ده كان بيسبب تقطيع وصوت غير واضح على الأجهزة اللي فيها صوت فرنسي).
@@ -808,10 +839,8 @@ window.PhononEngine = (() => {
       resetLastPlay(text, pcm.length, sampleRate);
 
       /* اختيار مسار التشغيل:
-         1) عنصر <audio> على الموبايل (المسار الافتراضي/المختار) — بيحترم
-            Audio Focus ومايتأثرش بتعليق WebAudio.
-         2) WebAudio كاحتياطي (أو أساسي على الكمبيوتر).
-         3) محاولة أخيرة بعنصر الوسائط.
+         1) WebAudio (المسار الافتراضي — أثبت على سامسونج).
+         2) عنصر <audio> كاحتياطي لو WebAudio فشل.
          أي مسار بيرجّع false لو فشل، فبنجرّب اللي بعده بدل ما نسكت. */
       const preferMedia = useMediaPlayback();
       // نعدّل السرعة مرة واحدة ونشغّل بسرعة 1 على كل المسارات، عشان
@@ -827,6 +856,8 @@ window.PhononEngine = (() => {
         played = await playViaWebAudio(playable, sampleRate, mine);
       }
       if (!played && mine === seq) {
+        // قبل ما نجرّب الوسائط، اقفل مذبذب الإبقاء عشان مايتعارضش مع Audio Focus.
+        endAudioKeepAlive();
         played = await playViaMedia(playable, sampleRate, mine);
       }
       if (!played) throw new Error("playback failed");
@@ -836,6 +867,7 @@ window.PhononEngine = (() => {
       if (mine === seq) {
         lastPlay.result = lastPlay.result || "error";
         pendingEnd = null;
+        endAudioKeepAlive();
         if (typeof options.onerror === "function") options.onerror();
       }
       return false;

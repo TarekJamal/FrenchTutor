@@ -7,7 +7,7 @@
   const STORAGE_KEY = "croassou_v1";
   const DAILY_GOAL = 50;
   const MAX_HEARTS = 5;
-  const APP_VERSION = "1.8";
+  const APP_VERSION = "1.9";
 
   const LEVELS = [
     { xp: 0, title: "مبتدئ", fr: "Débutant" },
@@ -2852,6 +2852,17 @@
     Voice.init();
     initInstall();
     SoundKit.setEnabled(state.settings.sfx);
+
+    /* ترحيل v1.9: بقى WebAudio هو المسار الافتراضي (الوسائط كانت بتقطع
+       على سامسونج). بنصفّر أي اختيار قديم لـ«الوسائط» مرة واحدة عشان
+       المستخدم يبدأ على المسار الشغّال. */
+    try {
+      if (!localStorage.getItem("croassou_audio_v19")) {
+        state.settings.audioPath = "auto";
+        localStorage.setItem("croassou_audio_v19", "1");
+        save();
+      }
+    } catch (_) { /* تجاهل */ }
 
     /* Phonon: تهيئة المحرّك وربط حالة التحميل بالواجهة */
     const phonon = window.PhononEngine;
