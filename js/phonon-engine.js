@@ -75,6 +75,21 @@ window.PhononEngine = (() => {
   let pendingEnd = null;
   let playToken = 0;
 
+  /* تشخيص آخر نطق — بيتعرض في الإعدادات عشان نعرف من الجهاز نفسه:
+     قد إيه صوت اتولّد، وقد إيه اتشغّل فعلاً، وعلى أنهي مسار. */
+  let lastPlay = { text: "", samples: 0, sampleRate: 0, generatedSec: 0, path: "", result: "", playedSec: 0 };
+  function resetLastPlay(text, samples, sampleRate) {
+    lastPlay = {
+      text: String(text || "").slice(0, 70),
+      samples: samples || 0,
+      sampleRate: sampleRate || 0,
+      generatedSec: sampleRate ? (samples || 0) / sampleRate : 0,
+      path: "",
+      result: "",
+      playedSec: 0
+    };
+  }
+
   /* ---------- كاش النطق ----------
      الصوت المتولّد يُحفظ حسب (الصوت + النص) عشان الكلمات المتكررة
      تشتغل فوراً من غير إعادة توليد. الحد الأعلى ≈13 ميجا. */
@@ -297,8 +312,20 @@ window.PhononEngine = (() => {
         if (ok) { allowSleep(); emitEnd(mine); }
       };
 
-      el.onended = () => settle(true);
-      el.onerror = () => settle(false);
+      el.onended = () => {
+        const dur = Number(el.duration) || 0;
+        const played = Number(el.currentTime) || 0;
+        lastPlay.playedSec = played || dur;
+        if (dur > 0 && played > 0 && played < dur - 0.35) {
+          // وقف قبل آخر المقطع → اعتبره قطع وجرّب مسار تاني.
+          lastPlay.result = "stalled";
+          settle(false);
+          return;
+        }
+        lastPlay.result = "ok";
+        settle(true);
+      };
+      el.onerror = () => { lastPlay.result = "error"; settle(false); };
 
       // اتأكد إن العنصر مش مشغول بحاجة قديمة.
       try { el.pause(); } catch (_) { /* تجاهل */ }
@@ -316,6 +343,7 @@ window.PhononEngine = (() => {
         started = true;
         lastTime = el.currentTime || 0;
         lastMove = Date.now();
+        lastPlay.path = "media";
       }).catch(() => settle(false));
 
       /* مراقب: لو الصوت بدأ ووقف من غير ما يخلص (أو play نفسه علّق)،
@@ -370,13 +398,39 @@ window.PhononEngine = (() => {
       src.buffer = buffer;
       src.playbackRate.value = 1;
       src.connect(audio.destination);
+      lastPlay.path = "webaudio";
+      const wallStart = Date.now();
+      let done = false;
       src.onended = () => {
+        if (done) return;
+        done = true;
         const at = sources.indexOf(src);
         if (at !== -1) sources.splice(at, 1);
+        if (watchdog) { window.clearInterval(watchdog); watchdog = 0; }
+        lastPlay.result = "ok";
+        lastPlay.playedSec = (Date.now() - wallStart) / 1000;
         allowSleep();
         emitEnd(mine);
       };
       sources.push(src);
+
+      /* مراقب: لو السياق اتعليق (قفل الشاشة/توفير الطاقة) نرجّعه؛
+         ولو خلص الوقت المتوقع وإحنا لسه بنعتبره شغال، نقفل ونكمّل
+         عشان التطبيق مايفضلش عالق في حالة "بيتكلم". */
+      let watchdog = 0;
+      const expectedMs = (pcm.length / sampleRate) * 1000;
+      watchdog = window.setInterval(() => {
+        if (done) { window.clearInterval(watchdog); watchdog = 0; return; }
+        if (mine !== seq) { window.clearInterval(watchdog); watchdog = 0; try { src.stop(); } catch (_) { /* تجاهل */ } return; }
+        if (audio.state !== "running") {
+          try { audio.resume(); } catch (_) { /* تجاهل */ }
+          return;
+        }
+        if (Date.now() - wallStart > expectedMs + 4000) {
+          try { src.stop(); } catch (_) { /* تجاهل */ }
+        }
+      }, 400);
+
       // هامش صغير جداً قبل البدء بيمنع "طقطقة" أول المقطع على بعض الأنظمة.
       src.start(audio.currentTime + 0.02);
       return true;
@@ -751,6 +805,8 @@ window.PhononEngine = (() => {
 
       if (mine !== seq) return true;
 
+      resetLastPlay(text, pcm.length, sampleRate);
+
       /* اختيار مسار التشغيل:
          1) عنصر <audio> على الموبايل (المسار الافتراضي/المختار) — بيحترم
             Audio Focus ومايتأثرش بتعليق WebAudio.
@@ -778,6 +834,7 @@ window.PhononEngine = (() => {
     } catch (err) {
       allowSleep();
       if (mine === seq) {
+        lastPlay.result = lastPlay.result || "error";
         pendingEnd = null;
         if (typeof options.onerror === "function") options.onerror();
       }
@@ -837,6 +894,7 @@ window.PhononEngine = (() => {
     canSpeak,
     onChange(fn) { listeners.push(fn); try { fn(Object.assign({}, status)); } catch (_) { /* تجاهل */ } },
     getStatus() { return Object.assign({}, status); },
+    getDiagnostics() { return Object.assign({}, lastPlay); },
     get voices() { return VOICES.map((v) => Object.assign({}, v)); },
     get voiceName() { return voiceName; },
     get playbackMode() { return useMediaPlayback() ? "media" : "webaudio"; },

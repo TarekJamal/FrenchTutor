@@ -7,7 +7,7 @@
   const STORAGE_KEY = "croassou_v1";
   const DAILY_GOAL = 50;
   const MAX_HEARTS = 5;
-  const APP_VERSION = "1.7";
+  const APP_VERSION = "1.8";
 
   const LEVELS = [
     { xp: 0, title: "مبتدئ", fr: "Débutant" },
@@ -1011,6 +1011,19 @@
     const audioPath = state.settings.audioPath || "auto";
     const sizeMb = phonon ? phonon.formatMB(phonon.totalBytes) : "75";
 
+    // تشخيص آخر نطق من Phonon: قد إيه اتولّد وقد إيه اتشغّل فعلاً.
+    let diagText = "—";
+    try {
+      const d = phonon && typeof phonon.getDiagnostics === "function" ? phonon.getDiagnostics() : null;
+      if (d && d.samples) {
+        const gen = (d.generatedSec || 0).toFixed(1);
+        const played = (d.playedSec || 0).toFixed(1);
+        const pathLabel = d.path === "media" ? "الوسائط" : d.path === "webaudio" ? "WebAudio" : "—";
+        const flag = d.result === "ok" ? "✅" : d.result === "stalled" ? "⚠️ اتقطع" : d.result === "error" ? "❌ خطأ" : "…";
+        diagText = `${flag} مولّد ${gen}ث · ${pathLabel} · اتشغّل ${played}ث`;
+      }
+    } catch (_) { /* تجاهل */ }
+
     const voiceOptions = frVoices.map((v) => `<option value="${attr(v.voiceURI)}" ${state.settings.voice === v.voiceURI ? "selected" : ""}>${esc(v.name)} (${esc(v.lang)})</option>`).join("");
     const systemVoiceControl = frVoices.length
       ? `<select class="select" id="voiceSelect"><option value="">تلقائي — أفضل صوت متاح</option>${voiceOptions}</select>`
@@ -1161,6 +1174,10 @@
         <div class="setting-row">
           <div><div class="sr-label">حالة الصوت</div><div class="sr-sub">المحرّك ومسار التشغيل</div></div>
           <span class="sr-value" style="font-size:11px">${(phononReady && !useSystem) ? "Phonon" : "النظام"} · ${(phonon && phonon.playbackMode === "media") ? "الوسائط" : "WebAudio"}</span>
+        </div>
+        <div class="setting-row">
+          <div><div class="sr-label">تشخيص آخر نطق</div><div class="sr-sub">آخر كلمة اتقالت</div></div>
+          <span class="sr-value" style="font-size:10.5px;text-align:end">${esc(diagText)}</span>
         </div>
         <div class="setting-row">
           <div><div class="sr-label">تحميل آخر نسخة</div><div class="sr-sub">بدون مسح التقدم أو الصوت</div></div>
@@ -2575,10 +2592,17 @@
         break;
       case "test-voice": {
         const lang = el.dataset.lang || "fr";
+        const refreshDiag = () => {
+          if (currentScreen === "settings") window.setTimeout(renderSettings, 120);
+        };
         if (lang === "ar") {
           speakText("أهلاً بيك في كرواسو! جاهز تتعلم فرنساوي؟", "ar", 0.95);
         } else {
-          Voice.speakFr("Bonjour ! Bienvenue dans Croassou. C'est parti !", { rate: state.settings.rate });
+          Voice.speakFr("Bonjour ! Bienvenue dans Croassou. C'est parti !", {
+            rate: state.settings.rate,
+            onend: refreshDiag,
+            onerror: refreshDiag
+          });
         }
         break;
       }
