@@ -765,7 +765,10 @@ window.PhononEngine = (() => {
   }
 
   function canSpeak() {
-    return enabled && !!tts && status.state === "ready";
+    // مش بنشترط «enabled» هنا: طبقة Voice هي اللي بتقرر تستخدم Phonon
+    // ولا النظام. وده عشان نستخدم Phonon للفرنسي حتى لو المستخدم
+    // مختار «النظام» ومفيش صوت فرنسي على الجهاز.
+    return !!tts && status.state === "ready";
   }
 
   // يُستدعى من أول لمسة/ضغطة مفتاح عشان نفتح مسار الصوت على الموبايل والتابلت.
@@ -944,6 +947,7 @@ window.PhononEngine = (() => {
     setVoice,
     setPlaybackMode,
     canSpeak,
+    isEnabled() { return enabled; },
     onChange(fn) { listeners.push(fn); try { fn(Object.assign({}, status)); } catch (_) { /* تجاهل */ } },
     getStatus() { return Object.assign({}, status); },
     getDiagnostics() { return Object.assign({}, lastPlay); },

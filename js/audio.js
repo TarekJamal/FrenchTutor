@@ -18,6 +18,7 @@ const Voice = (() => {
   let currentUtterance = null;
   let startTimer = 0;
   let keepAliveTimer = 0;
+  let lastEngine = "";
 
   function clearTimers() {
     if (startTimer) { window.clearTimeout(startTimer); startTimer = 0; }
@@ -391,12 +392,21 @@ const Voice = (() => {
     onVoices,
     speak,
     speakFr(text, opts) {
-      const p = phonon();
-      if (p) {
+      const engine = window.PhononEngine;
+      const phononReady = !!(engine && typeof engine.canSpeak === "function" && engine.canSpeak());
+      const phononEnabled = engine && typeof engine.isEnabled === "function" ? engine.isEnabled() : true;
+      // استخدم Phonon لو شغّال ومفعّل، أو لو مفيش صوت فرنسي على النظام
+      // (ساعتها Phonon هو مصدر الفرنسي الوحيد — أحسن من صوت إنجليزي).
+      const useP = phononReady && (phononEnabled || frVoices.length === 0);
+      lastEngine = useP ? "phonon" : "system";
+      if (useP) {
         const options = opts || {};
         if (window.console && console.debug) console.debug("[audio] Phonon →", text);
-        return p.speak(text, { rate: options.rate, onend: options.onend, onerror: options.onerror });
+        return engine.speak(text, { rate: options.rate, onend: options.onend, onerror: options.onerror });
       }
+      // مفيش Phonon ومفيش صوت فرنسي على النظام: ماننطقش الفرنسي بصوت
+      // إنجليزي غلط — الأفضل نسكت بدل النطق الغلط.
+      if (!frVoices.length) return false;
       if (window.console && console.debug) console.debug("[audio] System fr-FR →", text);
       return speak(text, Object.assign({ lang: "fr-FR" }, opts || {}));
     },
@@ -413,6 +423,7 @@ const Voice = (() => {
     hasFrench() { return frVoices.length > 0 || !!phonon(); },
     systemHasFrench() { return frVoices.length > 0; },
     usingPhonon() { return !!phonon(); },
+    lastEngine() { return lastEngine; },
     /* إلغاء أي نطق نظام مجدول أو شغال، من غير ما نلمس Phonon.
        Phonon بينده عليها قبل ما يبدأ عشان مايشتغلش صوتين مع بعض. */
     cancelPending() {

@@ -7,7 +7,7 @@
   const STORAGE_KEY = "croassou_v1";
   const DAILY_GOAL = 50;
   const MAX_HEARTS = 5;
-  const APP_VERSION = "2.0";
+  const APP_VERSION = "2.1";
 
   const LEVELS = [
     { xp: 0, title: "مبتدئ", fr: "Débutant" },
@@ -1025,6 +1025,10 @@
         const pathLabel = d.path === "media" ? "الوسائط" : d.path === "webaudio" ? "WebAudio" : "—";
         const flag = d.result === "ok" ? "✅" : d.result === "stalled" ? "⚠️ اتقطع" : d.result === "error" ? "❌ خطأ" : "…";
         diagText = `${flag} مولّد ${gen}ث · ${pathLabel} · اتشغّل ${played}ث`;
+      } else {
+        const le = typeof Voice.lastEngine === "function" ? Voice.lastEngine() : "";
+        if (le === "system") diagText = "🔈 النظام — مفيش فرنسي (فعّل Phonon)";
+        else if (le === "phonon") diagText = "🎙️ Phonon — لسه مااشتغلش";
       }
     } catch (_) { /* تجاهل */ }
 
