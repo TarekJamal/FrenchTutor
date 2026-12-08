@@ -2,6 +2,28 @@
    استراتيجية network-first مع fallback للكاش، عشان التحديثات تظهر فوراً
    والتطبيق يفضل شغال أوفلاين بعد أول زيارة. */
 const CACHE_NAME = "croassou-v4";
+
+/* ترويسات «العزل بين الأصول» (Cross-Origin Isolation). من غيرها محرّك
+   Phonon بيشتغل على خيط واحد بس، وده اللي بيخلي توليد أول كلمة ياخد
+   وقت طويل على الأجهزة الضعيفة زي J6. بترويسات دي بيشتغل على 3 خيوط
+   (أسرع 2-3 مرات). بنحطها هنا لأن الاستضافة الثابتة مش بتسمح نضيف
+   ترويسات من عندنا. */
+function isolate(response) {
+  if (!response) return response;
+  try {
+    const headers = new Headers(response.headers);
+    headers.set("Cross-Origin-Opener-Policy", "same-origin");
+    headers.set("Cross-Origin-Embedder-Policy", "credentialless");
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers
+    });
+  } catch (_) {
+    return response;
+  }
+}
+
 const ASSETS = [
   "./",
   "./index.html",
@@ -43,6 +65,25 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+
+  // صفحة التطبيق نفسها: لازم تترجع بترويسات العزل عشان المحرّك يستخدم خيوط.
+  if (request.mode === "navigate") {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response && response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
+          }
+          return isolate(response);
+        })
+        .catch(() => caches.match(request).then((cached) => {
+          if (cached) return isolate(cached);
+          return caches.match("./index.html").then((fallback) => isolate(fallback || Response.error()));
+        }))
+    );
+    return;
+  }
 
   // محرّك Phonon (JS + WASM) ثابت: cache-first عشان مايتحمّلش كل مرة.
   if (url.pathname.includes("/vendor/phonon/")) {

@@ -200,6 +200,9 @@ const Voice = (() => {
         if (!mine()) return;
         started = true;
         startKeepAlive(mySeq);
+        if (typeof options.onstart === "function") {
+          try { options.onstart(); } catch (_) { /* ignore */ }
+        }
         const expected = estimateSeconds(chunk, rate) * 1000;
         const startedAt = Date.now();
         clearChunkTimer();
@@ -268,6 +271,9 @@ const Voice = (() => {
       startedAt = Date.now();
       if (startTimer) { window.clearTimeout(startTimer); startTimer = 0; }
       startKeepAlive(mySeq);
+      if (typeof options.onstart === "function") {
+        try { options.onstart(); } catch (_) { /* ignore */ }
+      }
     };
 
     u.onend = () => {

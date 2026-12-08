@@ -7,7 +7,7 @@
   const STORAGE_KEY = "croassou_v1";
   const DAILY_GOAL = 50;
   const MAX_HEARTS = 5;
-  const APP_VERSION = "2.1";
+  const APP_VERSION = "2.2";
 
   const LEVELS = [
     { xp: 0, title: "مبتدئ", fr: "Débutant" },
@@ -608,6 +608,12 @@
   })();
 
   /* ---------- تشغيل الصوت ---------- */
+  let speechUiToken = 0;
+  function hideSpeechPending() {
+    const el = document.getElementById("speechPending");
+    if (el) el.hidden = true;
+  }
+
   function speakText(text, lang, rate) {
     if (!text) return;
     const useRate = rate == null ? state.settings.rate : rate;
@@ -618,10 +624,41 @@
       Voice.speakAr(text, { rate: Math.max(0.75, useRate) });
     } else {
       // افتح/رجّع سياق الصوت فوراً قبل النطق عشان مايتأخرش أو يتقطع.
-      if (window.PhononEngine && typeof window.PhononEngine.prime === "function") {
-        try { window.PhononEngine.prime(); } catch (_) { /* تجاهل */ }
+      const engine = window.PhononEngine;
+      if (engine && typeof engine.prime === "function") {
+        try { engine.prime(); } catch (_) { /* تجاهل */ }
       }
-      Voice.speakFr(text, { rate: useRate });
+
+      /* مؤشّر «بيجهّز النطق»: توليد كلمة جديدة على جهاز بطيء بياخد وقت،
+         فبنبيّن للمستخدم إن فيه شغل بيحصل بدل ما يفتكر التطبيق اتعلّق.
+         لو الكلمة متخزّنة في الكاش مش بنبيّن حاجة لأنها بتشتغل فوراً. */
+      const token = ++speechUiToken;
+      const willPhonon = !!(engine && engine.canSpeak() &&
+        (typeof engine.isEnabled !== "function" || engine.isEnabled() || !Voice.systemHasFrench()));
+      const instant = willPhonon && typeof engine.isCached === "function" && engine.isCached(text);
+      let pendingTimer = 0;
+      const settle = () => {
+        if (token !== speechUiToken) return;
+        if (pendingTimer) { window.clearTimeout(pendingTimer); pendingTimer = 0; }
+        hideSpeechPending();
+      };
+      hideSpeechPending();
+      if (willPhonon && !instant) {
+        const chip = document.getElementById("speechPending");
+        pendingTimer = window.setTimeout(() => {
+          if (token !== speechUiToken) return;
+          if (chip) chip.hidden = false;
+        }, 600);
+      }
+
+      const started = Voice.speakFr(text, {
+        rate: useRate,
+        onstart: settle,
+        onend: settle,
+        onerror: settle
+      });
+      // مفيش محرّك قدر ينطق (لا Phonon ولا صوت فرنسي) — اقفل المؤشّر فوراً.
+      if (started === false) settle();
     }
   }
 
@@ -814,6 +851,15 @@
 
     $("#screen-home").innerHTML = hero + installBanner + voiceHelp + dash + units + games;
     updateInstallUI();
+
+    // جهّز كلمة اليوم في الخلفية عشان أول لمسة تسمعها تبقى فورية.
+    if (word && window.PhononEngine && typeof window.PhononEngine.prewarm === "function") {
+      window.setTimeout(() => {
+        if (currentScreen === "home") {
+          try { window.PhononEngine.prewarm(word.fr); } catch (_) { /* تجاهل */ }
+        }
+      }, 2200);
+    }
   }
 
   /* ---------- صفحة الدروس ---------- */
@@ -1020,11 +1066,12 @@
     try {
       const d = phonon && typeof phonon.getDiagnostics === "function" ? phonon.getDiagnostics() : null;
       if (d && d.samples) {
-        const gen = (d.generatedSec || 0).toFixed(1);
         const played = (d.playedSec || 0).toFixed(1);
         const pathLabel = d.path === "media" ? "الوسائط" : d.path === "webaudio" ? "WebAudio" : "—";
         const flag = d.result === "ok" ? "✅" : d.result === "stalled" ? "⚠️ اتقطع" : d.result === "error" ? "❌ خطأ" : "…";
-        diagText = `${flag} مولّد ${gen}ث · ${pathLabel} · اتشغّل ${played}ث`;
+        const gen = d.cached ? "من الكاش" : `توليد ${((d.genMs || 0) / 1000).toFixed(1)}ث`;
+        const thr = d.device === "webgpu" ? "WebGPU" : d.threads > 1 ? `${d.threads} خيوط` : "خيط واحد";
+        diagText = `${flag} ${pathLabel} · ${gen} · نطق ${played}ث · ${thr}`;
       } else {
         const le = typeof Voice.lastEngine === "function" ? Voice.lastEngine() : "";
         if (le === "system") diagText = "🔈 النظام — مفيش فرنسي (فعّل Phonon)";
@@ -1810,9 +1857,22 @@
     if (state.settings.autoSpeak) {
       window.setTimeout(() => {
         if (session.active && session.phase === "learn" && session.cardIndex === session.items.indexOf(item)) {
-          Voice.speakFr(item.fr, { rate: state.settings.rate });
+          speakText(item.fr, "fr", state.settings.rate);
         }
       }, 380);
+    }
+
+    /* جهّز كلمة الكارت الجاي في الخلفية أثناء ما المستخدم لسه بيقرا
+       الحالي. على الأجهزة البطيئة (J6) التوليد بياخد وقت، وده بيخلي
+       النطق في الكارت الجاي فوري بدل ما يستنى. */
+    const nextIndex = session.cardIndex + 1;
+    const nextItem = session.items[nextIndex];
+    if (nextItem && window.PhononEngine && typeof window.PhononEngine.prewarm === "function") {
+      window.setTimeout(() => {
+        if (session.active && session.phase === "learn" && session.cardIndex === nextIndex - 1) {
+          try { window.PhononEngine.prewarm(nextItem.fr); } catch (_) { /* تجاهل */ }
+        }
+      }, 2000);
     }
   }
 
@@ -1892,7 +1952,7 @@
     if (q.kind === "listen" && state.settings.autoSpeak) {
       window.setTimeout(() => {
         if (session.active && session.phase === "quiz" && session.questions[session.qIndex] === q) {
-          Voice.speakFr(q.item.fr, { rate: state.settings.rate });
+          speakText(q.item.fr, "fr", state.settings.rate);
         }
       }, 420);
     }
@@ -2945,6 +3005,28 @@
         window.__croassouReloading = true;
         window.location.reload();
       });
+
+      /* تفعيل «العزل بين الأصول» عشان Phonon يستخدم 3 خيوط بدل خيط واحد
+         (توليد أسرع 2-3 مرات). الترويسات بتيجي من الـ Service Worker،
+         فأول زيارة الصفحة بتكون مش معزولة — محتاجة إعادة تحميل واحدة
+         بعد ما الـ SW يسيطر. بنعملها مرة واحدة في الجلسة بس. */
+      const ensureIsolation = () => {
+        try {
+          if (self.crossOriginIsolated) return;
+          if (!navigator.serviceWorker.controller) return;
+          if (!window.PhononEngine || !window.PhononEngine.isSupported()) return;
+          if (!state.settings.setupDone) return; // مانقاطعش شاشة التجهيز
+          const st = window.PhononEngine.getStatus();
+          if (st && (st.state === "loading" || st.state === "starting")) return;
+          if (sessionStorage.getItem("croassou_coi_v1")) return;
+          sessionStorage.setItem("croassou_coi_v1", "1");
+          window.__croassouReloading = true;
+          window.location.reload();
+        } catch (_) { /* تجاهل */ }
+      };
+      navigator.serviceWorker.ready
+        .then(() => window.setTimeout(ensureIsolation, 1200))
+        .catch(() => { /* تجاهل */ });
     }
   }
 

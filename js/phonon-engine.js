@@ -77,13 +77,17 @@ window.PhononEngine = (() => {
 
   /* تشخيص آخر نطق — بيتعرض في الإعدادات عشان نعرف من الجهاز نفسه:
      قد إيه صوت اتولّد، وقد إيه اتشغّل فعلاً، وعلى أنهي مسار. */
-  let lastPlay = { text: "", samples: 0, sampleRate: 0, generatedSec: 0, path: "", result: "", playedSec: 0 };
+  let lastPlay = { text: "", samples: 0, sampleRate: 0, generatedSec: 0, genMs: 0, cached: false, threads: 0, device: "", path: "", result: "", playedSec: 0 };
   function resetLastPlay(text, samples, sampleRate) {
     lastPlay = {
       text: String(text || "").slice(0, 70),
       samples: samples || 0,
       sampleRate: sampleRate || 0,
       generatedSec: sampleRate ? (samples || 0) / sampleRate : 0,
+      genMs: 0,
+      cached: false,
+      threads: tts ? (tts.threads || 1) : 0,
+      device: tts ? (tts.device || "cpu") : "",
       path: "",
       result: "",
       playedSec: 0
@@ -272,7 +276,7 @@ window.PhononEngine = (() => {
     return out;
   }
 
-  function playViaMedia(pcm, sampleRate, mine) {
+  function playViaMedia(pcm, sampleRate, mine, onStart) {
     return new Promise((resolve) => {
       let el;
       try { el = ensureMedia(); } catch (_) { resolve(false); return; }
@@ -342,6 +346,7 @@ window.PhononEngine = (() => {
         lastTime = el.currentTime || 0;
         lastMove = Date.now();
         lastPlay.path = "media";
+        if (typeof onStart === "function") { try { onStart(); } catch (_) { /* تجاهل */ } }
       }).catch(() => settle(false));
 
       /* مراقب: لو الصوت بدأ ووقف من غير ما يخلص (أو play نفسه علّق)،
@@ -372,21 +377,67 @@ window.PhononEngine = (() => {
     });
   }
 
+  /* سياق الصوت على أندرويد لازم يترجّع «شغّال» جوه لمسة. لو هو معلّق
+     ومفيش لمسة، مش بنجدول الصوت خالص: لو جدولناه على سياق معلّق كان
+     بيفضل مستني لحد ما لمسة تانية تصحّيه — وده كان سبب إن الكلمة تنطق
+     بعد دقيقة. هنا بنستنى أول لمسة وبعدين نشغّل فوراً. */
+  function waitForAudioRunning(audio, mine) {
+    if (audio.state === "running") return Promise.resolve(true);
+    if (audio.state === "closed") return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let settled = false;
+      let poll = 0;
+      const cleanup = () => {
+        settled = true;
+        try { audio.removeEventListener("statechange", onState); } catch (_) { /* تجاهل */ }
+        document.removeEventListener("pointerdown", onGesture, true);
+        document.removeEventListener("touchstart", onGesture, true);
+        document.removeEventListener("keydown", onGesture, true);
+        if (poll) { window.clearInterval(poll); poll = 0; }
+      };
+      const finish = (ok) => {
+        if (settled) return;
+        cleanup();
+        resolve(ok);
+      };
+      const onState = () => { if (audio.state === "running") finish(true); };
+      const onGesture = () => {
+        try {
+          const p = audio.resume();
+          if (p && typeof p.then === "function") {
+            p.then(() => finish(audio.state === "running"), () => { /* تجاهل */ });
+          } else if (audio.state === "running") {
+            finish(true);
+          }
+        } catch (_) { /* تجاهل */ }
+      };
+      try { audio.addEventListener("statechange", onState); } catch (_) { /* تجاهل */ }
+      document.addEventListener("pointerdown", onGesture, true);
+      document.addEventListener("touchstart", onGesture, true);
+      document.addEventListener("keydown", onGesture, true);
+      // لو جه نطق جديد (أو اتلغى)، بطّل الانتظار.
+      poll = window.setInterval(() => { if (mine !== seq) finish(false); }, 400);
+      // جرّب مرة كمان من غير لمسة: بيشتغل على أجهزة كتير.
+      try {
+        const p = audio.resume();
+        if (p && typeof p.then === "function") {
+          p.then(() => finish(audio.state === "running"), () => { /* تجاهل */ });
+        }
+      } catch (_) { /* تجاهل */ }
+    });
+  }
+
   /* WebAudio: أدق مسار وأثبت واحد للمقاطع المتولّدة. بيرجّع false
      لو السياق مقفول على الموبايل عشان نجرّب عنصر الوسائط.
      المقطع بيوصل معدّل السرعة بالفعل، فبينتشغّل دايماً بسرعة 1 —
      تغيير playbackRate مباشرةً بيقطع الصوت على أندرويد. */
-  async function playViaWebAudio(pcm, sampleRate, mine) {
+  async function playViaWebAudio(pcm, sampleRate, mine, onStart) {
     const audio = ensureContext();
     if (!audio) return false;
 
-    if (audio.state !== "running") {
-      try {
-        await Promise.race([audio.resume(), new Promise((resolve) => setTimeout(resolve, 220))]);
-      } catch (_) { /* تجاهل */ }
-    }
-    if (mine !== seq) return true;
-    if (audio.state !== "running" && useMediaPlayback()) return false;
+    // ماتجدولش الصوت على سياق معلّق — استنى لحد ما يبقى شغّال فعلاً.
+    const running = await waitForAudioRunning(audio, mine);
+    if (!running || mine !== seq) return false;
 
     try {
       const buffer = audio.createBuffer(1, pcm.length, sampleRate);
@@ -431,6 +482,7 @@ window.PhononEngine = (() => {
 
       // هامش صغير جداً قبل البدء بيمنع "طقطقة" أول المقطع على بعض الأنظمة.
       src.start(audio.currentTime + 0.02);
+      if (typeof onStart === "function") { try { onStart(); } catch (_) { /* تجاهل */ } }
       return true;
     } catch (_) {
       return false;
@@ -760,6 +812,7 @@ window.PhononEngine = (() => {
       try { src.disconnect(); } catch (_) { /* تجاهل */ }
     });
     stopMedia();
+    cancelPrewarm();
     allowSleep();
     pendingEnd = null;
   }
@@ -769,6 +822,52 @@ window.PhononEngine = (() => {
     // ولا النظام. وده عشان نستخدم Phonon للفرنسي حتى لو المستخدم
     // مختار «النظام» ومفيش صوت فرنسي على الجهاز.
     return !!tts && status.state === "ready";
+  }
+
+  /* ---------- توليد مسبق (اختياري) ----------
+     في الدروس بنولّد كلمة الكارت الجاي في الخلفية أثناء ما المستخدم
+     لسه بيقرا الكارت الحالي، عشان لما يوصلها تبقى جاهزة في الكاش
+     وتنطق فوراً. بيتلغي فوراً لو جه نطق حقيقي. */
+  let prewarmController = null;
+  function cancelPrewarm() {
+    const ac = prewarmController;
+    prewarmController = null;
+    if (ac) { try { ac.abort(); } catch (_) { /* تجاهل */ } }
+  }
+
+  async function prewarm(text) {
+    if (!text || !canSpeak() || controller || prewarmController) return false;
+    // لو المستخدم مختار النظام وفيه صوت فرنسي على الجهاز، مالوش لازمة
+    // نستهلك المعالج في توليد Phonon.
+    if (!enabled) {
+      const sysFr = window.Voice && typeof window.Voice.systemHasFrench === "function" && window.Voice.systemHasFrench();
+      if (sysFr) return false;
+    }
+    const key = voiceName + "\u0000" + String(text);
+    if (pcmCache.has(key)) return true;
+    if (String(text).length > PCM_CACHE_MAX_TEXT) return false;
+    const ac = new AbortController();
+    prewarmController = ac;
+    try {
+      const parts = [];
+      let total = 0;
+      for await (const chunk of tts.stream(String(text), { voice: voiceName, signal: ac.signal })) {
+        if (ac.signal.aborted) return false;
+        if (!chunk || !chunk.length) continue;
+        parts.push(chunk);
+        total += chunk.length;
+      }
+      if (ac.signal.aborted || !total) return false;
+      const pcm = new Float32Array(total);
+      let offset = 0;
+      for (const part of parts) { pcm.set(part, offset); offset += part.length; }
+      rememberPcm(key, pcm);
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      if (prewarmController === ac) prewarmController = null;
+    }
   }
 
   // يُستدعى من أول لمسة/ضغطة مفتاح عشان نفتح مسار الصوت على الموبايل والتابلت.
@@ -802,6 +901,7 @@ window.PhononEngine = (() => {
     }
 
     stop();
+    cancelPrewarm();
     const mine = ++seq;
     pendingEnd = typeof options.onend === "function" ? options.onend : null;
     controller = new AbortController();
@@ -822,10 +922,20 @@ window.PhononEngine = (() => {
     const key = voiceName + "\u0000" + String(text);
     const sampleRate = tts.sampleRate || 24000;
 
+    // نداء «بدأ الصوت فعلاً» — الواجهة بتستخدمه عشان تشيل مؤشّر التجهيز.
+    let startedOnce = false;
+    const notifyStart = () => {
+      if (startedOnce) return;
+      startedOnce = true;
+      if (typeof options.onstart === "function") { try { options.onstart(); } catch (_) { /* تجاهل */ } }
+    };
+
     try {
       // نجمع النطق بالكامل (أو نجيبه من الكاش) ونشغّله كمقطع واحد.
       // ده يمنع الفجوات والتقطيع على الأجهزة البطيئة، خاصة التابلت.
       let pcm = pcmCache.get(key);
+      const cached = !!pcm;
+      const genStart = Date.now();
 
       if (!pcm) {
         const parts = [];
@@ -859,6 +969,8 @@ window.PhononEngine = (() => {
       if (mine !== seq) return true;
 
       resetLastPlay(text, pcm.length, sampleRate);
+      lastPlay.cached = cached;
+      lastPlay.genMs = cached ? 0 : Math.max(0, Date.now() - genStart);
 
       /* اختيار مسار التشغيل:
          1) WebAudio (المسار الافتراضي — أثبت على سامسونج).
@@ -871,22 +983,24 @@ window.PhononEngine = (() => {
       let played = false;
 
       if (preferMedia) {
-        played = await playViaMedia(playable, sampleRate, mine);
+        played = await playViaMedia(playable, sampleRate, mine, notifyStart);
         if (!played) stopMedia();
       }
       if (!played && mine === seq) {
-        played = await playViaWebAudio(playable, sampleRate, mine);
+        played = await playViaWebAudio(playable, sampleRate, mine, notifyStart);
       }
       if (!played && mine === seq) {
         // قبل ما نجرّب الوسائط، اقفل مذبذب الإبقاء عشان مايتعارضش مع Audio Focus.
         endAudioKeepAlive();
-        played = await playViaMedia(playable, sampleRate, mine);
+        played = await playViaMedia(playable, sampleRate, mine, notifyStart);
       }
       if (!played) throw new Error("playback failed");
+      if (mine === seq) controller = null;
       return true;
     } catch (err) {
       allowSleep();
       if (mine === seq) {
+        controller = null;
         lastPlay.result = lastPlay.result || "error";
         pendingEnd = null;
         if (typeof options.onerror === "function") options.onerror();
@@ -938,6 +1052,7 @@ window.PhononEngine = (() => {
     friendlyError,
     init,
     speak,
+    prewarm,
     stop,
     prime,
     unload,
@@ -947,6 +1062,7 @@ window.PhononEngine = (() => {
     setVoice,
     setPlaybackMode,
     canSpeak,
+    isCached(text) { return pcmCache.has(voiceName + "\u0000" + String(text)); },
     isEnabled() { return enabled; },
     onChange(fn) { listeners.push(fn); try { fn(Object.assign({}, status)); } catch (_) { /* تجاهل */ } },
     getStatus() { return Object.assign({}, status); },
