@@ -589,9 +589,11 @@ window.PhononEngine = (() => {
   function friendlyError(message) {
     const m = String(message || "");
     if (/quota|storage|space|exceed/i.test(m)) return "مساحة التخزين على الجهاز مش كفاية. محتاج حوالي 80 ميجا فاضية.";
+    if (/اتقطع|اتعلق|stalled|timeout/i.test(m)) return "الاتصال اتقطع أثناء التحميل. جرّب تاني — التحميل هيكمّل من النقطة اللي وقف عندها.";
     if (/Failed to fetch|NetworkError|Load failed|network|fetch/i.test(m)) return "تعذّر الوصول لملفات الصوت. اطمن على الإنترنت وجرّب تاني.";
-    if (/WebAssembly|SIMD|Worker|module/i.test(m)) return "المتصفح مش قادر يشغّل محرّك الصوت. جرّب Chrome أو Edge.";
     if (/HTTP 4\d\d/.test(m)) return "ملفات الموديل مش متاحة دلوقتي. جرّب تاني بعد شوي.";
+    if (/HTTP 5\d\d/.test(m)) return "سيرفر ملفات الصوت مش متاح دلوقتي. استنى دقيقة وجرّب تاني — هيكمّل من اللي اتحمّل.";
+    if (/WebAssembly|SIMD|Worker|module/i.test(m)) return "المتصفح مش قادر يشغّل محرّك الصوت. جرّب Chrome أو Edge.";
     if (/memory|allocation/i.test(m)) return "الذاكرة مش كفاية لتشغيل الموديل. جرّب تقفل تابات تانية.";
     return "تعذّر تشغيل محرّك الصوت. جرّب تاني.";
   }
@@ -608,34 +610,239 @@ window.PhononEngine = (() => {
     const missing = [];
     for (const file of requiredFiles()) {
       const hit = await store.match(file.url).catch(() => null);
-      if (hit) bytes += Number(hit.headers.get("content-length")) || file.size;
-      else missing.push(file);
+      if (!hit) { missing.push(file); continue; }
+      const stored = Number(hit.headers.get("content-length")) || 0;
+      // نسخة ناقصة من تحميل قديم اتقطع: نمسحها عشان تتحمّل تاني بدل ما
+      // تفضل «مكتملة» في نظر التطبيق وتفشّل التشغيل كل مرة.
+      if (stored && file.size && stored !== file.size) {
+        try { await store.delete(file.url); } catch (_) { /* تجاهل */ }
+        missing.push(file);
+        continue;
+      }
+      bytes += stored || file.size;
     }
     return { complete: missing.length === 0, bytes, missing };
   }
 
-  async function prefetch(files) {
+  const DOWNLOAD_STALL_MS = 20000;  // مفيش بيانات ٢٠ ثانية → الاتصال اتعلق
+  const DOWNLOAD_ATTEMPTS = 6;      // محاولات إكمال لكل ملف
+  const wait = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
+  function readChunk(reader, ms) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error("stalled"));
+      }, ms);
+      reader.read().then(
+        (value) => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          resolve(value);
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          reject(err);
+        }
+      );
+    });
+  }
+
+  /* رابط التحميل الفعلي. مهم جداً نضيف ?download=true: من غيره سيرفر
+     Hugging Face بيرجّع الملفات النصية مضغوطة (gzip)، وساعتها أي طلب
+     Range بيبقى على البايتات المضغوطة مش الأصلية — فالرد بييجي ناقص
+     ومش بيتفكّ ضغطه أصلاً (Failed to fetch)، والاستكمال بيفشل للأبد.
+     بكلمة download بيتم تقديم الملف زي ما هو والـRange بيبقى صح. */
+  function networkUrl(url) {
+    return url + (url.indexOf("?") === -1 ? "?" : "&") + "download=true";
+  }
+
+  /* طلب بترويسة Range عشان نكمّل من المكان اللي وقفنا فيه، مع مهلة
+     لانتظار الرد نفسه (مش جسم الملف). */
+  async function fetchRange(url, from, timeoutMs) {
+    const ac = new AbortController();
+    const timer = window.setTimeout(() => { try { ac.abort(); } catch (_) { /* تجاهل */ } }, timeoutMs);
+    try {
+      const headers = {};
+      if (from > 0) headers.Range = "bytes=" + from + "-";
+      return await fetch(networkUrl(url), { mode: "cors", credentials: "omit", headers, signal: ac.signal });
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  /* مفتاح منفصل لحفظ الجزء اللي اتحمّل من ملف كبير لسه ماخلصش. بنستخدم
+     بارامتر في الرابط بدل #fragment لأن الكاش بيشيل الـfragment. */
+  function partialKey(url) {
+    return url + (url.indexOf("?") === -1 ? "?" : "&") + "phonon-partial=1";
+  }
+
+  /* بنحفظ اللي اتحمّل قبل الفشل عشان لما المستخدم يدوس «إعادة المحاولة»
+     نكمّل من نفس المكان بدل ما نرجّع الـ75 ميجا من الأول — ده كان سبب
+     إحساس إن «التحميل مش عايز يكمل» على الموبايل. */
+  async function savePartial(url, bytes) {
     const store = await openStore();
-    const total = files.reduce((sum, f) => sum + f.size, 0);
-    let done = 0;
+    if (!store) return;
+    try {
+      await store.put(partialKey(url), new Response(bytes, {
+        headers: {
+          "content-length": String(bytes.byteLength),
+          "content-type": "application/octet-stream"
+        }
+      }));
+    } catch (err) {
+      // مساحة مش كفاية لحفظ الجزء: مش قاتل، المحاولة الجاية هتبدأ من الأول.
+      console.warn("[phonon] تعذّر حفظ جزء التحميل:", err);
+    }
+  }
+
+  /* تحميل ملف مع استكمال تلقائي: لو الاتصال اتقطع أو علّق، بيكمّل من
+     آخر بايت وصل بدل ما يبدأ من الصفر. ده اللي كان بيخلي «التحميل
+     مش عايز يكمل» على الموبايل. */
+  async function downloadFile(file, doneBefore, total) {
+    let expected = file.size || 0;
+    let out = new Uint8Array(expected > 0 ? expected : 1 << 20);
+    let loaded = 0;
+    let attempt = 0;
+    const store = await openStore();
+
+    const grow = (needed) => {
+      if (needed <= out.length) return;
+      const next = new Uint8Array(Math.max(out.length * 2, needed));
+      next.set(out.subarray(0, loaded));
+      out = next;
+    };
+    const report = () => setStatus({
+      percent: total ? (doneBefore + loaded) / total : 0,
+      loaded: doneBefore + loaded,
+      total,
+      file: file.label,
+      cached: false
+    });
+
+    // جزء محفوظ من محاولة سابقة (قفل الصفحة أو فشل التحميل) → نكمّل منه.
+    if (store && expected > 0) {
+      const saved = await store.match(partialKey(file.url)).catch(() => null);
+      if (saved) {
+        try {
+          const bytes = new Uint8Array(await saved.arrayBuffer());
+          if (bytes.length > 0 && bytes.length < expected) {
+            if (bytes.length > out.length) out = new Uint8Array(expected);
+            out.set(bytes, 0);
+            loaded = bytes.length;
+            report();
+          }
+        } catch (_) { /* تجاهل */ }
+        try { await store.delete(partialKey(file.url)); } catch (_) { /* تجاهل */ }
+      }
+    }
+
+    try {
+      for (;;) {
+        let response;
+        try {
+          response = await fetchRange(file.url, loaded, 30000);
+        } catch (_) {
+          if (++attempt > DOWNLOAD_ATTEMPTS) throw new Error(`تعذّر تحميل ${file.label}: الاتصال بالإنترنت اتقطع.`);
+          await wait(400 * attempt);
+          continue;
+        }
+
+        if (response.status === 416) break; // الملف مكمّل بالفعل
+        if (response.status !== 200 && response.status !== 206) {
+          if (response.status === 401 || response.status === 403 || response.status === 404) {
+            throw new Error(`تعذّر تحميل ${file.label} (HTTP ${response.status})`);
+          }
+          if (++attempt > DOWNLOAD_ATTEMPTS) throw new Error(`تعذّر تحميل ${file.label} (HTTP ${response.status})`);
+          await wait(500 * attempt);
+          continue;
+        }
+
+        const declared = Number(response.headers.get("content-length")) || 0;
+        if (response.status === 206) {
+          const range = /bytes\s+\d+-\d+\/(\d+)/i.exec(response.headers.get("content-range") || "");
+          if (range) expected = Math.max(expected, Number(range[1]) || 0);
+        } else {
+          // السيرفر مادعمش الاستكمال: لازم نبدأ من الأول.
+          if (loaded > 0) loaded = 0;
+          if (declared) expected = declared;
+        }
+        if (expected && expected > out.length) grow(expected);
+
+        let completed = false;
+        if (!response.body || typeof response.body.getReader !== "function") {
+          const all = new Uint8Array(await response.arrayBuffer());
+          grow(loaded + all.length);
+          out.set(all, loaded);
+          loaded += all.length;
+          report();
+          completed = !expected || loaded >= expected;
+        } else {
+          const reader = response.body.getReader();
+          for (;;) {
+            let chunk;
+            try {
+              chunk = await readChunk(reader, DOWNLOAD_STALL_MS);
+            } catch (_) {
+              try { reader.cancel(); } catch (_) { /* تجاهل */ }
+              break;
+            }
+            if (chunk.done) break;
+            const value = chunk.value;
+            grow(loaded + value.length);
+            out.set(value, loaded);
+            loaded += value.length;
+            report();
+          }
+          completed = !expected || loaded >= expected;
+        }
+
+        if (completed) break;
+        if (++attempt > DOWNLOAD_ATTEMPTS) {
+          throw new Error("التحميل اتقطع قبل ما يخلص. جرّب تاني — هيكمّل من اللي اتحمّل.");
+        }
+        await wait(400 * attempt);
+      }
+
+      // مانخزّنش ملف ناقص أبداً: لازم الطول النهائي يطابق المعلن.
+      if (expected && loaded < expected) {
+        throw new Error("التحميل اتقطع قبل ما يخلص. جرّب تاني — هيكمّل من اللي اتحمّل.");
+      }
+    } catch (err) {
+      // نحفظ اللي وصلنا له قبل ما نطلع بالخطأ، عشان «إعادة المحاولة» تكمّل.
+      if (store && loaded > 0 && (!expected || loaded < expected)) {
+        await savePartial(file.url, out.slice(0, loaded));
+      }
+      throw err;
+    }
+
+    if (store) {
+      try { await store.delete(partialKey(file.url)); } catch (_) { /* تجاهل */ }
+    }
+    return loaded === out.length ? out : out.slice(0, loaded);
+  }
+
+  async function prefetch(files, base, grandTotal) {
+    const store = await openStore();
+    const total = grandTotal || files.reduce((sum, f) => sum + f.size, 0);
+    let done = base || 0;
 
     for (const file of files) {
       if (store) {
         const hit = await store.match(file.url).catch(() => null);
         if (hit) {
-          done += file.size;
+          done += Number(hit.headers.get("content-length")) || file.size;
           setStatus({ percent: total ? done / total : 0, loaded: done, total, file: file.label, cached: true });
           continue;
         }
       }
 
-      const response = await fetch(file.url, { mode: "cors", credentials: "omit" });
-      if (!response.ok) {
-        throw new Error(`تعذّر تحميل ${file.label} (HTTP ${response.status})`);
-      }
-
-      const declared = Number(response.headers.get("content-length")) || file.size;
-      const buffer = await readWithProgress(response, file, done, total, declared);
+      const buffer = await downloadFile(file, done, total);
       done += buffer.byteLength;
       setStatus({ percent: total ? done / total : 0, loaded: done, total, file: file.label, cached: false });
 
@@ -655,35 +862,6 @@ window.PhononEngine = (() => {
     }
   }
 
-  async function readWithProgress(response, file, doneBefore, total, declared) {
-    if (!response.body) {
-      const all = new Uint8Array(await response.arrayBuffer());
-      return all;
-    }
-    const reader = response.body.getReader();
-    let out = new Uint8Array(declared || 0);
-    let loaded = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (loaded + value.length > out.length) {
-        const grown = new Uint8Array(Math.max(out.length * 2, loaded + value.length));
-        grown.set(out.subarray(0, loaded));
-        out = grown;
-      }
-      out.set(value, loaded);
-      loaded += value.length;
-      setStatus({
-        percent: total ? (doneBefore + loaded) / total : 0,
-        loaded: doneBefore + loaded,
-        total,
-        file: file.label,
-        cached: false
-      });
-    }
-    return loaded === out.length ? out : out.slice(0, loaded);
-  }
-
   /* ---------- التحميل ---------- */
   async function init() {
     if (tts) return true;
@@ -697,36 +875,68 @@ window.PhononEngine = (() => {
     }
 
     loading = (async () => {
-      lastError = null;
-      setStatus({ state: "checking", percent: 0, loaded: 0, total: 0, error: "" });
+      let completeCache = false;
+      let allowReset = true;
+      const looksNetwork = (m) => /fetch|network|offline|timeout|HTTP \d{3}|اتقطع|اتعلق|الاتصال|الإنترنت/i.test(m);
+      const looksEngine = (m) => /WebAssembly|SIMD|Worker|module|not supported|secure context|memory|allocation/i.test(m);
       try {
-        const cached = await cachedBytes();
-        if (cached.complete) {
-          setStatus({ percent: 1, loaded: cached.bytes, total: cached.bytes, file: "من الذاكرة", cached: true });
-        } else {
-          setStatus({ state: "loading", percent: 0, loaded: 0, total: cached.bytes + cached.missing.reduce((s, f) => s + f.size, 0) });
-          await prefetch(cached.missing);
+        for (;;) {
+          lastError = null;
+          setStatus({ state: "checking", percent: 0, loaded: 0, total: 0, file: "", error: "" });
+          const cached = await cachedBytes();
+          completeCache = cached.complete;
+          if (cached.complete) {
+            setStatus({ percent: 1, loaded: cached.bytes, total: cached.bytes, file: "من الذاكرة", cached: true });
+          } else {
+            const total = cached.bytes + cached.missing.reduce((s, f) => s + f.size, 0);
+            setStatus({
+              state: "loading",
+              percent: total ? cached.bytes / total : 0,
+              loaded: cached.bytes,
+              total,
+              file: "",
+              cached: false
+            });
+            await prefetch(cached.missing, cached.bytes, total);
+          }
+
+          setStatus({ state: "starting", percent: 1 });
+          try {
+            const { PhononTTS } = await import("../vendor/phonon/index.js");
+            const instance = await PhononTTS.load({
+              lang: "fr",
+              device: "auto",
+              rewrites: "default",
+              cache: true,
+              model: spec()
+            });
+
+            tts = instance;
+            setStatus({
+              state: "ready",
+              percent: 1,
+              error: "",
+              file: "",
+              cached: completeCache,
+              device: instance.device || "cpu",
+              threads: instance.threads || 1
+            });
+            return true;
+          } catch (err) {
+            const message = (err && err.message) || String(err);
+            /* لو الملفات كانت محفوظة «كاملة» وفشل التشغيل بسببها (نسخة تالفة
+               من تحميل قديم اتقطع في النص)، نمسحها ونحمّلها مرة واحدة تاني
+               تلقائياً. من غير كده كان «إعادة المحاولة» بيفضل يفشل للأبد. */
+            if (allowReset && completeCache && !looksNetwork(message) && !looksEngine(message)) {
+              allowReset = false;
+              console.warn("[phonon] الملفات المحفوظة تالفة — بنمسحها ونعيد التحميل:", message);
+              try { await caches.delete(CACHE_NAME); } catch (_) { /* تجاهل */ }
+              setStatus({ state: "checking", percent: 0, loaded: 0, total: 0, file: "", error: "" });
+              continue;
+            }
+            throw err;
+          }
         }
-
-        setStatus({ state: "starting", percent: 1 });
-        const { PhononTTS } = await import("../vendor/phonon/index.js");
-        const instance = await PhononTTS.load({
-          lang: "fr",
-          device: "auto",
-          rewrites: "default",
-          cache: true,
-          model: spec()
-        });
-
-        tts = instance;
-        setStatus({
-          state: "ready",
-          percent: 1,
-          error: "",
-          device: instance.device || "cpu",
-          threads: instance.threads || 1
-        });
-        return true;
       } catch (err) {
         lastError = (err && err.message) || String(err);
         tts = null;

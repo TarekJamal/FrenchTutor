@@ -7,7 +7,7 @@
   const STORAGE_KEY = "croassou_v1";
   const DAILY_GOAL = 50;
   const MAX_HEARTS = 5;
-  const APP_VERSION = "2.2";
+  const APP_VERSION = "2.4";
 
   const LEVELS = [
     { xp: 0, title: "مبتدئ", fr: "Débutant" },
@@ -1360,6 +1360,8 @@
         <button class="btn primary" data-action="setup-retry">إعادة المحاولة</button>
         <button class="btn ghost" data-action="setup-skip">استخدم صوت الجهاز</button>
       </div>
+      <button class="btn ghost tiny" data-action="setup-reset" style="margin-top:10px;color:var(--red)">مسح الموديل وإعادة تحميله من الأول</button>
+      <p class="setup-fine" id="setupErrorDetail">${esc(s.error || "")}${window.PhononEngine ? ` · اتحمّل ${window.PhononEngine.formatMB(s.loaded || 0)} من ${window.PhononEngine.formatMB(s.total || 0)} ميجا` : ""}</p>
     </div>`;
   }
 
@@ -2711,6 +2713,14 @@
         SoundKit.pop();
         startSetupDownload();
         break;
+      case "setup-reset":
+        (async () => {
+          try {
+            if (window.PhononEngine) await window.PhononEngine.clearModel();
+          } catch (_) { /* تجاهل */ }
+          startSetupDownload();
+        })();
+        break;
       case "setup-skip":
         useSystemEngine("🔈 تمام، هنستخدم صوت الجهاز. تقدر تفعّل Phonon من الإعدادات.");
         break;
@@ -3016,8 +3026,10 @@
           if (!navigator.serviceWorker.controller) return;
           if (!window.PhononEngine || !window.PhononEngine.isSupported()) return;
           if (!state.settings.setupDone) return; // مانقاطعش شاشة التجهيز
+          const layer = document.getElementById("setupLayer");
+          if (layer && !layer.hidden) return; // مانقاطعش تحميل الموديل
           const st = window.PhononEngine.getStatus();
-          if (st && (st.state === "loading" || st.state === "starting")) return;
+          if (st && (st.state === "checking" || st.state === "loading" || st.state === "starting")) return;
           if (sessionStorage.getItem("croassou_coi_v1")) return;
           sessionStorage.setItem("croassou_coi_v1", "1");
           window.__croassouReloading = true;
