@@ -347,8 +347,10 @@ window.PhononEngine = (() => {
   }
 
   /* WebAudio: أدق مسار وأثبت واحد للمقاطع المتولّدة. بيرجّع false
-     لو السياق مقفول على الموبايل عشان نجرّب عنصر الوسائط. */
-  async function playViaWebAudio(pcm, sampleRate, rate, mine) {
+     لو السياق مقفول على الموبايل عشان نجرّب عنصر الوسائط.
+     المقطع بيوصل معدّل السرعة بالفعل، فبينتشغّل دايماً بسرعة 1 —
+     تغيير playbackRate مباشرةً بيقطع الصوت على أندرويد. */
+  async function playViaWebAudio(pcm, sampleRate, mine) {
     const audio = ensureContext();
     if (!audio) return false;
 
@@ -366,7 +368,7 @@ window.PhononEngine = (() => {
 
       const src = audio.createBufferSource();
       src.buffer = buffer;
-      src.playbackRate.value = rate;
+      src.playbackRate.value = 1;
       src.connect(audio.destination);
       src.onended = () => {
         const at = sources.indexOf(src);
@@ -750,22 +752,26 @@ window.PhononEngine = (() => {
       if (mine !== seq) return true;
 
       /* اختيار مسار التشغيل:
-         1) WebAudio لو السياق شغال — أدق وبيشغّل المقطع كامل.
-         2) عنصر <audio> على الموبايل لو WebAudio مقفول.
-         3) محاولة أخيرة بـ WebAudio.
+         1) عنصر <audio> على الموبايل (المسار الافتراضي/المختار) — بيحترم
+            Audio Focus ومايتأثرش بتعليق WebAudio.
+         2) WebAudio كاحتياطي (أو أساسي على الكمبيوتر).
+         3) محاولة أخيرة بعنصر الوسائط.
          أي مسار بيرجّع false لو فشل، فبنجرّب اللي بعده بدل ما نسكت. */
       const preferMedia = useMediaPlayback();
+      // نعدّل السرعة مرة واحدة ونشغّل بسرعة 1 على كل المسارات، عشان
+      // تغيير playbackRate مباشرةً بيقطع الصوت على أندرويد (سامسونج بالذات).
+      const playable = timeScale(pcm, rate);
       let played = false;
 
-      if (!preferMedia || audio.state === "running") {
-        played = await playViaWebAudio(pcm, sampleRate, rate, mine);
-      }
-      if (!played && mine === seq && preferMedia) {
-        played = await playViaMedia(timeScale(pcm, rate), sampleRate, mine);
+      if (preferMedia) {
+        played = await playViaMedia(playable, sampleRate, mine);
         if (!played) stopMedia();
       }
       if (!played && mine === seq) {
-        played = await playViaWebAudio(pcm, sampleRate, rate, mine);
+        played = await playViaWebAudio(playable, sampleRate, mine);
+      }
+      if (!played && mine === seq) {
+        played = await playViaMedia(playable, sampleRate, mine);
       }
       if (!played) throw new Error("playback failed");
       return true;
