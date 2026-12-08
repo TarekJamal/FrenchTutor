@@ -150,6 +150,8 @@ window.PhononEngine = (() => {
     forcedMode = next;
     stop();
     if (useMediaPlayback()) {
+      // مسار الوسائط: نطفي سياق WebAudio ومذبذب الإبقاء عشان مايتعارضوش.
+      endAudioKeepAlive();
       unlockMedia();
     } else {
       // الرجوع لـ WebAudio: لازم نتأكد إن السياق رجع شغّال بعد ما
@@ -158,6 +160,7 @@ window.PhononEngine = (() => {
       if (audio && audio.state !== "running") {
         try { audio.resume(); } catch (_) { /* تجاهل */ }
       }
+      beginAudioKeepAlive();
     }
   }
 
@@ -457,7 +460,6 @@ window.PhononEngine = (() => {
     if (mine !== seq) return;
     const done = pendingEnd;
     pendingEnd = null;
-    endAudioKeepAlive();
     if (done) { try { done(); } catch (_) { /* تجاهل */ } }
   }
 
@@ -701,9 +703,10 @@ window.PhononEngine = (() => {
     return ctx;
   }
 
-  /* مذبذب صامت شغّال طول فترة النطق عشان أندرويد ما يعلّقش سياق
-     الصوت في وسط الكلام (ده كان بيخلي الصوت يقطع بعد ٣-٤ كلمات أو
-     يتأخر دقيقة كاملة). بيبدأ مع النطق وبيتقفل بعده. */
+  /* مذبذب صامت «إبقاء» عشان أندرويد ما يعلّقش سياق الصوت. بنشغّله مع
+     أول لمسة ويفضل شغّال طول ما التطبيق مفتوح (بنقفله لما التطبيق يتخفى
+     أو لما نستخدم مسار الوسائط). ده بيمنع إن الكلام يتقطع بعد ٣-٤ كلمات
+     أو يتأخر دقيقة لحد ما لمسة تانية تصحّي الصوت. */
   let keepAlive = null;
   function beginAudioKeepAlive() {
     // مسار الوسائط مش محتاج سياق WebAudio — ومينفعش الاتنين مع بعض.
@@ -732,6 +735,17 @@ window.PhononEngine = (() => {
     try { k.gain.disconnect(); } catch (_) { /* تجاهل */ }
   }
 
+  /* لما التطبيق يتخفى نحرّر جلسة الصوت؛ ولما يرجع نرجّع السياق صاحي. */
+  if (typeof document !== "undefined" && document.addEventListener) {
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        endAudioKeepAlive();
+      } else if (!useMediaPlayback()) {
+        prime();
+      }
+    });
+  }
+
   function stop() {
     seq++;
     playToken++;
@@ -746,7 +760,6 @@ window.PhononEngine = (() => {
       try { src.disconnect(); } catch (_) { /* تجاهل */ }
     });
     stopMedia();
-    endAudioKeepAlive();
     allowSleep();
     pendingEnd = null;
   }
@@ -766,7 +779,13 @@ window.PhononEngine = (() => {
         if (p && typeof p.catch === "function") p.catch(() => { /* تجاهل */ });
       } catch (_) { /* تجاهل */ }
     }
-    if (useMediaPlayback()) unlockMedia();
+    if (useMediaPlayback()) {
+      unlockMedia();
+    } else {
+      // خلّي السياق صاحي طول ما التطبيق مفتوح عشان النطق يشتغل فوراً
+      // من غير ما يستنى لمسة تانية.
+      beginAudioKeepAlive();
+    }
   }
 
   async function speak(text, opts) {
@@ -867,7 +886,6 @@ window.PhononEngine = (() => {
       if (mine === seq) {
         lastPlay.result = lastPlay.result || "error";
         pendingEnd = null;
-        endAudioKeepAlive();
         if (typeof options.onerror === "function") options.onerror();
       }
       return false;
@@ -877,6 +895,7 @@ window.PhononEngine = (() => {
   /* ---------- الواجهة ---------- */
   async function clearModel() {
     stop();
+    endAudioKeepAlive();
     clearPcmCache();
     if (tts) {
       try { tts.dispose(); } catch (_) { /* تجاهل */ }
@@ -888,6 +907,7 @@ window.PhononEngine = (() => {
 
   function unload() {
     stop();
+    endAudioKeepAlive();
     if (tts) {
       try { tts.dispose(); } catch (_) { /* تجاهل */ }
     }

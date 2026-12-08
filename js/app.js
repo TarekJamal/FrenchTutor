@@ -7,7 +7,7 @@
   const STORAGE_KEY = "croassou_v1";
   const DAILY_GOAL = 50;
   const MAX_HEARTS = 5;
-  const APP_VERSION = "1.9";
+  const APP_VERSION = "2.0";
 
   const LEVELS = [
     { xp: 0, title: "مبتدئ", fr: "Débutant" },
@@ -617,6 +617,10 @@
       }
       Voice.speakAr(text, { rate: Math.max(0.75, useRate) });
     } else {
+      // افتح/رجّع سياق الصوت فوراً قبل النطق عشان مايتأخرش أو يتقطع.
+      if (window.PhononEngine && typeof window.PhononEngine.prime === "function") {
+        try { window.PhononEngine.prime(); } catch (_) { /* تجاهل */ }
+      }
       Voice.speakFr(text, { rate: useRate });
     }
   }
