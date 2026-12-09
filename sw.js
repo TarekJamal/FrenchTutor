@@ -1,7 +1,7 @@
 /* كرواسو — Service Worker
    استراتيجية network-first مع fallback للكاش، عشان التحديثات تظهر فوراً
    والتطبيق يفضل شغال أوفلاين بعد أول زيارة. */
-const CACHE_NAME = "croassou-v4";
+const CACHE_NAME = "croassou-v5";
 /* علامة بيكتبها التطبيق لو اكتشف إن العزل بيكسر الـworkers على الجهاز.
    لما تكون موجودة بنبطل نحط ترويسات العزل، فالمحرّك يشتغل بخيط واحد
    بدل ما يقف خالص. في كاش منفصل عشان تنظيف نسخ التطبيق مايمسحهاش. */
@@ -38,6 +38,25 @@ function isolate(response) {
   }
 }
 
+/* العكس: استضافة بتحط الترويسات دي بنفسها. لو الجهاز عرفنا إن العزل
+   بيكسره، لازم نشيلها من الرد نفسه — مش كفاية إننا مبضيفهاش. */
+function stripIsolation(response) {
+  if (!response) return response;
+  try {
+    const headers = new Headers(response.headers);
+    headers.delete("Cross-Origin-Opener-Policy");
+    headers.delete("Cross-Origin-Embedder-Policy");
+    headers.delete("Cross-Origin-Resource-Policy");
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers
+    });
+  } catch (_) {
+    return response;
+  }
+}
+
 const ASSETS = [
   "./",
   "./index.html",
@@ -46,7 +65,6 @@ const ASSETS = [
   "./js/audio.js",
   "./js/phonon-engine.js",
   "./js/app.js",
-  "./js/worker-probe.js",
   "./assets/icon.svg",
   "./assets/icon-180.png",
   "./assets/icon-192.png",
@@ -85,7 +103,7 @@ self.addEventListener("fetch", (event) => {
   if (request.mode === "navigate") {
     event.respondWith(
       coiDisabled().then((off) => {
-        const wrap = (response) => (off ? response : isolate(response));
+        const wrap = (response) => (off ? stripIsolation(response) : isolate(response));
         return fetch(request)
           .then((response) => {
             if (response && response.ok) {
@@ -103,16 +121,19 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // محرّك Phonon (JS + WASM) ثابت: cache-first عشان مايتحمّلش كل مرة.
+  // محرّك Phonon (JS + WASM) ثابت: من الشبكة الأول عشان أي ملف قديم أو
+  // ناقص في الكاش مايقعدش يكسر الصوت للأبد، والكاش احتياطي أوفلاين.
   if (url.pathname.includes("/vendor/phonon/")) {
     event.respondWith(
-      caches.match(request).then((cached) => cached || fetch(request).then((response) => {
-        if (response && response.ok) {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
-        }
-        return response;
-      }))
+      fetch(request)
+        .then((response) => {
+          if (response && response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
+          }
+          return response;
+        })
+        .catch(() => caches.match(request).then((cached) => cached || Response.error()))
     );
     return;
   }
