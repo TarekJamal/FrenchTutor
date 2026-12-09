@@ -2730,6 +2730,19 @@
       case "setup-done":
         closeSetup(true);
         SoundKit.win();
+        /* أول تشغيل بيبقى من غير «عزل» (خيط واحد للتوليد) لحد ما الصفحة
+           تتعاد. بنعيد التحميل هنا مرة واحدة عشان أول درس يبقى سريع. */
+        try {
+          if (!self.crossOriginIsolated && navigator.serviceWorker.controller &&
+              !coiDisabled() &&
+              window.PhononEngine && window.PhononEngine.isSupported() &&
+              !sessionStorage.getItem("croassou_coi_v1")) {
+            sessionStorage.setItem("croassou_coi_v1", "1");
+            window.__croassouReloading = true;
+            toast("⚡ ثانية واحدة… بنشغّل النطق السريع", "info", 1200);
+            window.setTimeout(() => window.location.reload(), 700);
+          }
+        } catch (_) { /* تجاهل */ }
         break;
       case "setup-test":
         if (window.PhononEngine && window.PhononEngine.ready) {
@@ -2921,6 +2934,21 @@
     } catch (_) { /* تجاهل */ }
   });
 
+  /* هل عطّلنا «العزل بين الأصول» على الجهاز ده؟ (بنعمله لو ثبت إنه
+     بيكسر تشغيل الـ Web Workers). العلامة في الكاش عشان الـ Service
+     Worker يقدر يقراها قبل ما يحط الترويسات. */
+  const COI_FLAG_KEY = "./__coi_off__";
+  function coiDisabled() {
+    try { return localStorage.getItem("croassou_coi_off") === "1"; } catch (_) { return false; }
+  }
+  async function markCoIDisabled() {
+    try { localStorage.setItem("croassou_coi_off", "1"); } catch (_) { /* تجاهل */ }
+    try {
+      const cache = await caches.open("coi-flag");
+      await cache.put(COI_FLAG_KEY, new Response("1"));
+    } catch (_) { /* تجاهل */ }
+  }
+
   /* ---------- التشغيل ---------- */
   function init() {
     ensureDaily();
@@ -3022,6 +3050,7 @@
          بعد ما الـ SW يسيطر. بنعملها مرة واحدة في الجلسة بس. */
       const ensureIsolation = () => {
         try {
+          if (coiDisabled()) return; // الجهاز ده العزل بيكسر الصوت عنده
           if (self.crossOriginIsolated) return;
           if (!navigator.serviceWorker.controller) return;
           if (!window.PhononEngine || !window.PhononEngine.isSupported()) return;
@@ -3036,8 +3065,59 @@
           window.location.reload();
         } catch (_) { /* تجاهل */ }
       };
+
+      /* في بعض نسخ Chromium، الصفحة المعزولة (اللي ترويساتها بتيجي من
+         الـ Service Worker) بترفض تشغيل أي Web Worker من رابط — وده كان
+         بيوقف محرّك الصوت بعد ما نفعّلنا العزل. بنختبر بكرة صغيرة: لو
+         فشلت، بنكتب علامة للـ SW إنه يبطل يحط ترويسات العزل، وبنعيد
+         التحميل مرة واحدة. النطق يفضل شغال بخيط واحد بدل ما يقف. */
+      const probeIsolation = () => {
+        try {
+          if (!self.crossOriginIsolated) return;
+          if (sessionStorage.getItem("croassou_coi_probe")) return;
+          // مانقطعش تحميل موديل شغّال بإعادة تحميل الصفحة.
+          const st = window.PhononEngine && window.PhononEngine.getStatus();
+          if (st && (st.state === "checking" || st.state === "loading" || st.state === "starting")) return;
+          sessionStorage.setItem("croassou_coi_probe", "1");
+          // جهاز عرفنا إن العزل بيكسره: نطمّن العلامة ونشيل العزل فوراً.
+          if (coiDisabled()) {
+            window.__croassouReloading = true;
+            markCoIDisabled().then(() => window.location.reload());
+            return;
+          }
+          let done = false;
+          const fail = () => {
+            if (done) return;
+            done = true;
+            try { window.__croassouReloading = true; } catch (_) { /* تجاهل */ }
+            markCoIDisabled().then(() => window.location.reload());
+          };
+          const timer = window.setTimeout(fail, 4000);
+          try {
+            const worker = new Worker("js/worker-probe.js");
+            worker.onmessage = () => {
+              if (done) return;
+              done = true;
+              window.clearTimeout(timer);
+              try { worker.terminate(); } catch (_) { /* تجاهل */ }
+            };
+            worker.onerror = () => {
+              window.clearTimeout(timer);
+              try { worker.terminate(); } catch (_) { /* تجاهل */ }
+              fail();
+            };
+          } catch (_) {
+            window.clearTimeout(timer);
+            fail();
+          }
+        } catch (_) { /* تجاهل */ }
+      };
+
       navigator.serviceWorker.ready
-        .then(() => window.setTimeout(ensureIsolation, 1200))
+        .then(() => {
+          window.setTimeout(ensureIsolation, 1200);
+          window.setTimeout(probeIsolation, 1600);
+        })
         .catch(() => { /* تجاهل */ });
     }
   }

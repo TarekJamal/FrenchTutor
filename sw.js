@@ -2,6 +2,20 @@
    استراتيجية network-first مع fallback للكاش، عشان التحديثات تظهر فوراً
    والتطبيق يفضل شغال أوفلاين بعد أول زيارة. */
 const CACHE_NAME = "croassou-v4";
+/* علامة بيكتبها التطبيق لو اكتشف إن العزل بيكسر الـworkers على الجهاز.
+   لما تكون موجودة بنبطل نحط ترويسات العزل، فالمحرّك يشتغل بخيط واحد
+   بدل ما يقف خالص. في كاش منفصل عشان تنظيف نسخ التطبيق مايمسحهاش. */
+const COI_CACHE = "coi-flag";
+const COI_FLAG = "./__coi_off__";
+
+async function coiDisabled() {
+  try {
+    const cache = await caches.open(COI_CACHE);
+    return !!(await cache.match(COI_FLAG));
+  } catch (_) {
+    return false;
+  }
+}
 
 /* ترويسات «العزل بين الأصول» (Cross-Origin Isolation). من غيرها محرّك
    Phonon بيشتغل على خيط واحد بس، وده اللي بيخلي توليد أول كلمة ياخد
@@ -32,6 +46,7 @@ const ASSETS = [
   "./js/audio.js",
   "./js/phonon-engine.js",
   "./js/app.js",
+  "./js/worker-probe.js",
   "./assets/icon.svg",
   "./assets/icon-180.png",
   "./assets/icon-192.png",
@@ -69,18 +84,21 @@ self.addEventListener("fetch", (event) => {
   // صفحة التطبيق نفسها: لازم تترجع بترويسات العزل عشان المحرّك يستخدم خيوط.
   if (request.mode === "navigate") {
     event.respondWith(
-      fetch(request)
-        .then((response) => {
-          if (response && response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
-          }
-          return isolate(response);
-        })
-        .catch(() => caches.match(request).then((cached) => {
-          if (cached) return isolate(cached);
-          return caches.match("./index.html").then((fallback) => isolate(fallback || Response.error()));
-        }))
+      coiDisabled().then((off) => {
+        const wrap = (response) => (off ? response : isolate(response));
+        return fetch(request)
+          .then((response) => {
+            if (response && response.ok) {
+              const copy = response.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
+            }
+            return wrap(response);
+          })
+          .catch(() => caches.match(request).then((cached) => {
+            if (cached) return wrap(cached);
+            return caches.match("./index.html").then((fallback) => wrap(fallback || Response.error()));
+          }));
+      })
     );
     return;
   }
