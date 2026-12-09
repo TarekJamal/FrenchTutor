@@ -1346,22 +1346,32 @@
   }
 
   function setupErrorHtml(s) {
+    // لو الملفات اتحمّلت كلها (75/75 ميجا) المشكلة مش في التحميل أصلًا،
+    // فمن الغلط نطمن المستخدم إن «التحميل مش مكتمل» — وده كان بيضيّع وقت
+    // في إعادة محاولة تحميل حاجة موجودة أصلًا.
+    const total = Number(s.total) || 0;
+    const loaded = Number(s.loaded) || 0;
+    const full = total > 0 && loaded >= total * 0.999;
+    const title = full ? "الصوت اتحمّل — بس التشغيل وقف" : "التحميل مش مكتمل";
+    const points = full
+      ? `<li><b>🔁 جرّب تاني</b><span>سيب التطبيق شغال لحظة وجرّب «إعادة المحاولة».</span></li>
+         <li><b>🧹 إعادة تحميل الموديل</b><span>لو فضل واقف، امسح الموديل وحمّله من الأول — ده بصلّح أغلب الحالات.</span></li>
+         <li><b>📱 قفل التابات التانية</b><span>المحرّك محتاج ذاكرة فاضية على الأجهزة القديمة.</span></li>`
+      : `<li><b>🌐 اطمن على النت</b><span>التحميل محتاج اتصال أول مرة بس.</span></li>
+         <li><b>🛡️ مانع الإعلانات</b><span>ممكن يمنع ملفات الموديل. جرّب توقفه مؤقتاً.</span></li>
+         <li><b>💾 مساحة التخزين</b><span>محتاج حوالي 80 ميجا مساحة فاضية.</span></li>`;
     return `<div class="setup-card glass">
       <div class="setup-mascot small"><img src="assets/mascot.svg" alt="" /></div>
       <span class="eyebrow">⚠️ حصلت مشكلة</span>
-      <h2 id="setupTitle">التحميل مش مكتمل</h2>
+      <h2 id="setupTitle">${title}</h2>
       <p class="setup-lead">${esc(window.PhononEngine ? window.PhononEngine.friendlyError(s.error) : (s.error || ""))}</p>
-      <ul class="setup-points">
-        <li><b>🌐 اطمن على النت</b><span>التحميل محتاج اتصال أول مرة بس.</span></li>
-        <li><b>🛡️ مانع الإعلانات</b><span>ممكن يمنع ملفات الموديل. جرّب توقفه مؤقتاً.</span></li>
-        <li><b>💾 مساحة التخزين</b><span>محتاج حوالي 80 ميجا مساحة فاضية.</span></li>
-      </ul>
+      <ul class="setup-points">${points}</ul>
       <div class="setup-actions">
         <button class="btn primary" data-action="setup-retry">إعادة المحاولة</button>
         <button class="btn ghost" data-action="setup-skip">استخدم صوت الجهاز</button>
       </div>
       <button class="btn ghost tiny" data-action="setup-reset" style="margin-top:10px;color:var(--red)">مسح الموديل وإعادة تحميله من الأول</button>
-      <p class="setup-fine" id="setupErrorDetail">${esc(s.error || "")}${window.PhononEngine ? ` · اتحمّل ${window.PhononEngine.formatMB(s.loaded || 0)} من ${window.PhononEngine.formatMB(s.total || 0)} ميجا` : ""}</p>
+      <p class="setup-fine" id="setupErrorDetail">${esc(s.error || "")}${window.PhononEngine ? ` · اتحمّل ${window.PhononEngine.formatMB(loaded)} من ${window.PhononEngine.formatMB(total)} ميجا` : ""}</p>
     </div>`;
   }
 
