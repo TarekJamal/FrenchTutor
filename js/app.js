@@ -7,7 +7,7 @@
   const STORAGE_KEY = "croassou_v1";
   const DAILY_GOAL = 50;
   const MAX_HEARTS = 5;
-  const APP_VERSION = "2.5";
+  const APP_VERSION = "2.6";
 
   const LEVELS = [
     { xp: 0, title: "مبتدئ", fr: "Débutant" },
@@ -609,9 +609,10 @@
 
   /* ---------- تشغيل الصوت ---------- */
   let speechUiToken = 0;
+  const SPEECH_PENDING_LABEL = '<span class="sp-dot"></span> بيجهّز النطق…';
   function hideSpeechPending() {
     const el = document.getElementById("speechPending");
-    if (el) el.hidden = true;
+    if (el) { el.hidden = true; el.innerHTML = SPEECH_PENDING_LABEL; }
   }
 
   function speakText(text, lang, rate) {
@@ -637,17 +638,31 @@
         (typeof engine.isEnabled !== "function" || engine.isEnabled() || !Voice.systemHasFrench()));
       const instant = willPhonon && typeof engine.isCached === "function" && engine.isCached(text);
       let pendingTimer = 0;
+      let pendingTick = 0;
       const settle = () => {
         if (token !== speechUiToken) return;
         if (pendingTimer) { window.clearTimeout(pendingTimer); pendingTimer = 0; }
+        if (pendingTick) { window.clearInterval(pendingTick); pendingTick = 0; }
         hideSpeechPending();
       };
       hideSpeechPending();
       if (willPhonon && !instant) {
-        const chip = document.getElementById("speechPending");
         pendingTimer = window.setTimeout(() => {
           if (token !== speechUiToken) return;
-          if (chip) chip.hidden = false;
+          const chip = document.getElementById("speechPending");
+          if (!chip) return;
+          /* عدّاد بسيط: التوليد على جهاز بطيء بياخد ثواني، والعدّاد
+             بيطمن المستخدم إن فيه شغل بيحصل مش التطبيق اتعلّق. */
+          const t0 = Date.now();
+          const paint = () => {
+            if (token !== speechUiToken) return;
+            const sec = Math.round((Date.now() - t0) / 1000);
+            chip.innerHTML = '<span class="sp-dot"></span> ' +
+              (sec >= 2 ? `بيجهّز النطق… ${sec} ث` : "بيجهّز النطق…");
+          };
+          chip.hidden = false;
+          paint();
+          pendingTick = window.setInterval(paint, 1000);
         }, 600);
       }
 
@@ -3172,7 +3187,6 @@
             fail();
             return;
           }
-          void worker;
         } catch (_) { /* تجاهل */ }
       };
 

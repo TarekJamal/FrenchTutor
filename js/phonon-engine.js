@@ -276,7 +276,7 @@ window.PhononEngine = (() => {
     return out;
   }
 
-  function playViaMedia(pcm, sampleRate, mine, onStart) {
+  function playViaMedia(pcm, sampleRate, mine, onStart, final, onDone) {
     return new Promise((resolve) => {
       let el;
       try { el = ensureMedia(); } catch (_) { resolve(false); return; }
@@ -311,7 +311,11 @@ window.PhononEngine = (() => {
           try { el.load(); } catch (_) { /* تجاهل */ }
         }
         resolve(ok);
-        if (ok) { allowSleep(); emitEnd(mine); }
+        if (ok) {
+          // مقطع في نص جملة: مانقفلش الشاشة ولا نعلن «خلص النطق» غير في الآخر.
+          if (final !== false) { allowSleep(); emitEnd(mine); }
+          if (typeof onDone === "function") { try { onDone(); } catch (_) { /* تجاهل */ } }
+        }
       };
 
       el.onended = () => {
@@ -431,7 +435,7 @@ window.PhononEngine = (() => {
      لو السياق مقفول على الموبايل عشان نجرّب عنصر الوسائط.
      المقطع بيوصل معدّل السرعة بالفعل، فبينتشغّل دايماً بسرعة 1 —
      تغيير playbackRate مباشرةً بيقطع الصوت على أندرويد. */
-  async function playViaWebAudio(pcm, sampleRate, mine, onStart) {
+  async function playViaWebAudio(pcm, sampleRate, mine, onStart, final, onDone) {
     const audio = ensureContext();
     if (!audio) return false;
 
@@ -458,8 +462,9 @@ window.PhononEngine = (() => {
         if (watchdog) { window.clearInterval(watchdog); watchdog = 0; }
         lastPlay.result = "ok";
         lastPlay.playedSec = (Date.now() - wallStart) / 1000;
-        allowSleep();
-        emitEnd(mine);
+        if (final !== false) allowSleep();
+        if (final !== false) emitEnd(mine);
+        if (typeof onDone === "function") { try { onDone(); } catch (_) { /* تجاهل */ } }
       };
       sources.push(src);
 
@@ -921,6 +926,14 @@ window.PhononEngine = (() => {
               device: instance.device || "cpu",
               threads: instance.threads || 1
             });
+            /* تسخين في الخلفية: أول توليد بعد التحميل بيدفع تكلفة تهيئة
+               إضافية على الأجهزة الضعيفة. كلمة قصيرة بتخلّي أول ضغطة من
+               المستخدم أسرع بكتير. لو المستخدم نطق حاجة بسرعة، بيتلغي. */
+            window.setTimeout(() => {
+              try {
+                if (tts && status.state === "ready") prewarm("Bonjour");
+              } catch (_) { /* تجاهل */ }
+            }, 600);
             return true;
           } catch (err) {
             const message = (err && err.message) || String(err);
@@ -1051,6 +1064,12 @@ window.PhononEngine = (() => {
     if (ac) { try { ac.abort(); } catch (_) { /* تجاهل */ } }
   }
 
+  /* هل النطق ده متولّد ومحفوظ بالفعل؟ (بنفس تقسيم speak بالظبط) */
+  function isCached(text) {
+    if (!text) return false;
+    return splitSpeech(String(text)).every((seg) => pcmCache.has(voiceName + "\u0000" + seg));
+  }
+
   async function prewarm(text) {
     if (!text || !canSpeak() || controller || prewarmController) return false;
     // لو المستخدم مختار النظام وفيه صوت فرنسي على الجهاز، مالوش لازمة
@@ -1059,25 +1078,32 @@ window.PhononEngine = (() => {
       const sysFr = window.Voice && typeof window.Voice.systemHasFrench === "function" && window.Voice.systemHasFrench();
       if (sysFr) return false;
     }
-    const key = voiceName + "\u0000" + String(text);
-    if (pcmCache.has(key)) return true;
     if (String(text).length > PCM_CACHE_MAX_TEXT) return false;
+    // بنولّد بنفس تقسيم النطق (قطعة قطعة) عشان لما المستخدم يدوس
+    // على الكلمة يلاقيها متخزّنة بنفس المفاتيح وتشتغل فوراً.
+    const segments = splitSpeech(String(text));
+    const missing = segments.filter((seg) => !pcmCache.has(voiceName + "\u0000" + seg));
+    if (!missing.length) return true;
     const ac = new AbortController();
     prewarmController = ac;
     try {
-      const parts = [];
-      let total = 0;
-      for await (const chunk of tts.stream(String(text), { voice: voiceName, signal: ac.signal })) {
+      for (const segment of missing) {
         if (ac.signal.aborted) return false;
-        if (!chunk || !chunk.length) continue;
-        parts.push(chunk);
-        total += chunk.length;
+        const parts = [];
+        let total = 0;
+        for await (const chunk of tts.stream(segment, { voice: voiceName, signal: ac.signal })) {
+          if (ac.signal.aborted) return false;
+          if (!chunk || !chunk.length) continue;
+          parts.push(chunk);
+          total += chunk.length;
+        }
+        if (ac.signal.aborted) return false;
+        if (!total) continue;
+        const pcm = new Float32Array(total);
+        let offset = 0;
+        for (const part of parts) { pcm.set(part, offset); offset += part.length; }
+        rememberPcm(voiceName + "\u0000" + segment, pcm);
       }
-      if (ac.signal.aborted || !total) return false;
-      const pcm = new Float32Array(total);
-      let offset = 0;
-      for (const part of parts) { pcm.set(part, offset); offset += part.length; }
-      rememberPcm(key, pcm);
       return true;
     } catch (_) {
       return false;
@@ -1135,20 +1161,53 @@ window.PhononEngine = (() => {
       }
     } catch (_) { /* تجاهل */ }
 
-    const key = voiceName + "\u0000" + String(text);
-    const sampleRate = tts.sampleRate || 24000;
-
     // نداء «بدأ الصوت فعلاً» — الواجهة بتستخدمه عشان تشيل مؤشّر التجهيز.
-    let startedOnce = false;
+    let started = false;
     const notifyStart = () => {
-      if (startedOnce) return;
-      startedOnce = true;
+      if (started) return;
+      started = true;
       if (typeof options.onstart === "function") { try { options.onstart(); } catch (_) { /* تجاهل */ } }
     };
 
+    const segments = splitSpeech(String(text));
+    for (let i = 0; i < segments.length; i++) {
+      if (mine !== seq) return true;
+      const isLast = i === segments.length - 1;
+      const ok = await speakSegment(segments[i], rate, mine, notifyStart, isLast);
+      if (!ok) {
+        if (mine !== seq) return true;
+        allowSleep();
+        controller = null;
+        if (started) {
+          emitEnd(mine);
+        } else {
+          pendingEnd = null;
+          if (typeof options.onerror === "function") { try { options.onerror(); } catch (_) { /* تجاهل */ } }
+        }
+        return false;
+      }
+    }
+    if (mine === seq) controller = null;
+    return true;
+  }
+
+  /* قطعة واحدة من النص: توليد + تشغيل + استنى نهايتها. */
+  async function speakSegment(text, rate, mine, notifyStart, isLast) {
+    const key = voiceName + "\u0000" + String(text);
+    const sampleRate = tts.sampleRate || 24000;
+
+    // إشارة «القطعة خلصت» — بنستناها قبل ما نبدأ اللي بعدها.
+    let ended = null;
+    const endPromise = new Promise((resolve) => { ended = resolve; });
+    const finishSegment = () => {
+      const fn = ended;
+      ended = null;
+      if (fn) fn();
+    };
+
     try {
-      // نجمع النطق بالكامل (أو نجيبه من الكاش) ونشغّله كمقطع واحد.
-      // ده يمنع الفجوات والتقطيع على الأجهزة البطيئة، خاصة التابلت.
+      // نجمع نطق القطعة بالكامل (أو نجيبه من الكاش) ونشغّلها كمقطع واحد.
+      // ده يمنع الفجوات والتقطيع جوّه القطعة الواحدة.
       let pcm = pcmCache.get(key);
       const cached = !!pcm;
       const genStart = Date.now();
@@ -1168,8 +1227,7 @@ window.PhononEngine = (() => {
         if (mine !== seq) return true;
 
         if (!total) {
-          emitEnd(mine);
-          allowSleep();
+          if (isLast) emitEnd(mine);
           return true;
         }
 
@@ -1199,30 +1257,85 @@ window.PhononEngine = (() => {
       let played = false;
 
       if (preferMedia) {
-        played = await playViaMedia(playable, sampleRate, mine, notifyStart);
+        played = await playViaMedia(playable, sampleRate, mine, notifyStart, isLast, finishSegment);
         if (!played) stopMedia();
       }
       if (!played && mine === seq) {
-        played = await playViaWebAudio(playable, sampleRate, mine, notifyStart);
+        played = await playViaWebAudio(playable, sampleRate, mine, notifyStart, isLast, finishSegment);
       }
       if (!played && mine === seq) {
         // قبل ما نجرّب الوسائط، اقفل مذبذب الإبقاء عشان مايتعارضش مع Audio Focus.
         endAudioKeepAlive();
-        played = await playViaMedia(playable, sampleRate, mine, notifyStart);
+        played = await playViaMedia(playable, sampleRate, mine, notifyStart, isLast, finishSegment);
       }
       if (!played) throw new Error("playback failed");
-      if (mine === seq) controller = null;
+
+      // استنى القطعة تخلص (أو مهلة أمان) قبل ما نبدأ اللي بعدها.
+      const expectedMs = (pcm.length / sampleRate) * 1000;
+      await waitEnd(endPromise, expectedMs + 4000);
       return true;
     } catch (err) {
       allowSleep();
       if (mine === seq) {
-        controller = null;
         lastPlay.result = lastPlay.result || "error";
-        pendingEnd = null;
-        if (typeof options.onerror === "function") options.onerror();
       }
       return false;
     }
+  }
+
+  /* ---------- تقسيم النص للنطق ----------
+     على الأجهزة الضعيفة (J6 مثلًا) توليد الجملة الطويلة بياكل وقت كبير،
+     والمستخدم بيقعد مستني من غير ما يسمع حاجة. فبنقسم النص لقطع قصيرة
+     عند نهاية الجملة أو الفاصلة، ونولّد وننطق كل قطعة لوحدها — أول كلام
+     بيوصل أسرع بكتير، والوقفة بين القطع بتبان زي وقفة طبيعية. */
+  const SPEECH_SEGMENT_MAX = 72;
+  function splitSpeech(text) {
+    const clean = String(text).replace(/\s+/g, " ").trim();
+    if (!clean || clean.length <= SPEECH_SEGMENT_MAX) return [clean];
+
+    const sentences = clean.match(/[^.!?…]+[.!?…]*/g) || [clean];
+    const pieces = [];
+    const pushPiece = (value) => {
+      let rest = String(value).trim();
+      while (rest.length > SPEECH_SEGMENT_MAX) {
+        let cut = rest.lastIndexOf(" ", SPEECH_SEGMENT_MAX);
+        if (cut < 24) cut = rest.indexOf(" ", SPEECH_SEGMENT_MAX);
+        if (cut === -1) break;
+        pieces.push(rest.slice(0, cut).trim());
+        rest = rest.slice(cut).trim();
+      }
+      if (rest) pieces.push(rest);
+    };
+
+    for (const sentence of sentences) {
+      const t = sentence.trim();
+      if (!t) continue;
+      if (t.length <= SPEECH_SEGMENT_MAX) { pieces.push(t); continue; }
+      // جملة طويلة: نقسمها عند الفواصل الأول (نفس طبيعة الوقفة في الكلام).
+      const clauses = t.replace(/\s*([,;:])\s*/g, "$1\u0001").split("\u0001");
+      for (const clause of clauses) pushPiece(clause);
+    }
+
+    // مانسيبش قطعة قصيرة أوي لوحدها (كلمة واحدة مقطوعة) — نضمّها للي بعدها.
+    const merged = [];
+    for (const piece of pieces) {
+      const last = merged.length ? merged[merged.length - 1] : "";
+      if (last && last.length < 16 && (last.length + piece.length) <= SPEECH_SEGMENT_MAX + 14) {
+        merged[merged.length - 1] = last + " " + piece;
+      } else {
+        merged.push(piece);
+      }
+    }
+    return merged.length ? merged : [clean];
+  }
+
+  /* بنستنى نهاية تشغيل القطعة قبل ما نولّد اللي بعدها، عشان النطق
+     مايتداخلش. لو حصل حاجة منعت الإعلان (إلغاء) بنكمّل بعد مهلة. */
+  function waitEnd(promise, ms) {
+    return Promise.race([
+      promise,
+      new Promise((resolve) => window.setTimeout(resolve, ms))
+    ]);
   }
 
   /* ---------- الواجهة ---------- */
@@ -1278,7 +1391,7 @@ window.PhononEngine = (() => {
     setVoice,
     setPlaybackMode,
     canSpeak,
-    isCached(text) { return pcmCache.has(voiceName + "\u0000" + String(text)); },
+    isCached,
     isEnabled() { return enabled; },
     onChange(fn) { listeners.push(fn); try { fn(Object.assign({}, status)); } catch (_) { /* تجاهل */ } },
     getStatus() { return Object.assign({}, status); },
