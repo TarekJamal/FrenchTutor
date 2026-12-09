@@ -940,7 +940,13 @@ window.PhononEngine = (() => {
       } catch (err) {
         lastError = (err && err.message) || String(err);
         tts = null;
-        setStatus({ state: "error", error: lastError });
+        setStatus({
+          state: "error",
+          error: lastError,
+          // معلومات للتشخيص: هل الصفحة «معزولة»؟ وهل الفشل في تشغيل العامل؟
+          coi: self.crossOriginIsolated === true,
+          workerFailed: /worker failed|could not start|SecurityError/i.test(lastError)
+        });
         throw err;
       } finally {
         loading = null;

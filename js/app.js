@@ -7,7 +7,7 @@
   const STORAGE_KEY = "croassou_v1";
   const DAILY_GOAL = 50;
   const MAX_HEARTS = 5;
-  const APP_VERSION = "2.4";
+  const APP_VERSION = "2.5";
 
   const LEVELS = [
     { xp: 0, title: "مبتدئ", fr: "Débutant" },
@@ -1270,6 +1270,7 @@
   /* ---------- التهيئة (أول تشغيل) ---------- */
   let setupForced = ""; // "" | "intro" | "error"
   let lastSetupState = "";
+  let healingAudio = false; // بنصلّح إعدادات الجهاز ونعيد التحميل
 
   const setupOpen = () => {
     const layer = $("#setupLayer");
@@ -1345,6 +1346,16 @@
     </div>`;
   }
 
+  function setupHealingHtml() {
+    return `<div class="setup-card glass">
+      <div class="setup-mascot small"><img src="assets/mascot.svg" alt="" /></div>
+      <span class="eyebrow">🔧 لحظة</span>
+      <h2 id="setupTitle">بنظبّط إعدادات الصوت…</h2>
+      <p class="setup-lead">المتصفح على الجهاز ده بيمنع تشغيل المحرّك في وضع معيّن. بنغيّره ونعيد التشغيل — ثانية واحدة.</p>
+      <p class="setup-fine">الصفحة هتعيد التحميل لوحدها. التقدّم والموديل محفوظين.</p>
+    </div>`;
+  }
+
   function setupErrorHtml(s) {
     // لو الملفات اتحمّلت كلها (75/75 ميجا) المشكلة مش في التحميل أصلًا،
     // فمن الغلط نطمن المستخدم إن «التحميل مش مكتمل» — وده كان بيضيّع وقت
@@ -1371,7 +1382,7 @@
         <button class="btn ghost" data-action="setup-skip">استخدم صوت الجهاز</button>
       </div>
       <button class="btn ghost tiny" data-action="setup-reset" style="margin-top:10px;color:var(--red)">مسح الموديل وإعادة تحميله من الأول</button>
-      <p class="setup-fine" id="setupErrorDetail">${esc(s.error || "")}${window.PhononEngine ? ` · اتحمّل ${window.PhononEngine.formatMB(loaded)} من ${window.PhononEngine.formatMB(total)} ميجا` : ""}</p>
+      <p class="setup-fine" id="setupErrorDetail">${esc(s.error || "")}${window.PhononEngine ? ` · اتحمّل ${window.PhononEngine.formatMB(loaded)} من ${window.PhononEngine.formatMB(total)} ميجا` : ""} · ${self.crossOriginIsolated ? "عزل مفعّل" : "عزل مقفول"} · v${APP_VERSION}</p>
     </div>`;
   }
 
@@ -1380,6 +1391,7 @@
     if (!layer || layer.hidden) return;
     const shell = $("#setupShell");
     if (!shell) return;
+    if (healingAudio) { shell.innerHTML = setupHealingHtml(); return; }
     const phonon = window.PhononEngine;
     const s = phonon ? phonon.getStatus() : { state: "unsupported" };
     const supported = !!(phonon && phonon.isSupported());
@@ -1392,7 +1404,7 @@
     } else if ((s.state === "checking" || s.state === "loading" || s.state === "starting") && setupForced !== "intro") {
       html = setupProgressHtml(s);
     } else if (s.state === "error" && setupForced !== "intro") {
-      html = setupErrorHtml(s);
+      html = healingAudio ? setupHealingHtml() : setupErrorHtml(s);
     } else {
       html = setupIntroHtml(phonon, true);
     }
@@ -2959,6 +2971,34 @@
     } catch (_) { /* تجاهل */ }
   }
 
+  /* إصلاح ذاتي أخير: لو المحرّك وقف وهو بيشغّل «العامل» والصفحة معزولة،
+     نعطّل العزل ونعيد التحميل مرة واحدة بدل ما نعرض شاشة خطأ مالها لازمة.
+     (ده بيغطّي أي جهاز الاختبار بتاعه ما التقطش المشكلة بدري.) */
+  function healIsolation(s) {
+    try {
+      if (!s || s.state !== "error") return false;
+      if (!self.crossOriginIsolated) return false;
+      const msg = String(s.error || "");
+      if (!/worker failed|could not start|SecurityError/i.test(msg)) return false;
+      if (sessionStorage.getItem("croassou_coi_heal")) return false;
+      sessionStorage.setItem("croassou_coi_heal", "1");
+      window.__croassouReloading = true;
+      markCoIDisabled().then(() => window.location.reload(), () => window.location.reload());
+      return true;
+    } catch (_) { return false; }
+  }
+
+  /* نفس الفكرة بس لما العلامة موجودة والعزل لسه مفعّل: معناها إن نسخة
+     الـ Service Worker على الجهاز قديمة. بنجبر تحديثها ونعيد التحميل مرة. */
+  function syncServiceWorker() {
+    try {
+      if (!navigator.serviceWorker || !navigator.serviceWorker.getRegistration) return;
+      navigator.serviceWorker.getRegistration()
+        .then((reg) => (reg ? reg.update() : null))
+        .catch(() => { /* تجاهل */ });
+    } catch (_) { /* تجاهل */ }
+  }
+
   /* ---------- التشغيل ---------- */
   function init() {
     ensureDaily();
@@ -2989,6 +3029,13 @@
         phonon.setPlaybackMode(state.settings.audioPath || "auto");
       }
       phonon.onChange((s) => {
+        /* لو المحرّك وقع بسبب العزل، نصلّح ونعيد التحميل بدل شاشة الخطأ. */
+        if (healIsolation(s)) {
+          healingAudio = true;
+          if (setupOpen()) renderSetup();
+          else toast("🔧 بنظبّط إعدادات الصوت… ثانية", "info", 3000);
+          return;
+        }
         if (setupOpen()) {
           if (s.state !== lastSetupState) {
             lastSetupState = s.state;
@@ -3077,9 +3124,10 @@
       };
 
       /* في بعض نسخ Chromium، الصفحة المعزولة (اللي ترويساتها بتيجي من
-         الـ Service Worker) بترفض تشغيل أي Web Worker من رابط — وده كان
-         بيوقف محرّك الصوت بعد ما نفعّلنا العزل. بنختبر بكرة صغيرة: لو
-         فشلت، بنكتب علامة للـ SW إنه يبطل يحط ترويسات العزل، وبنعيد
+         الـ Service Worker) بترفض تشغيل الـ Worker من رابط — وده كان
+         بيوقف محرّك الصوت بعد ما نفعّلنا العزل. بنختبر بنفس الملف اللي
+         المحرّك بيشغّله فعلاً (module worker) — أي حاجة تانية مش دليل.
+         لو فشل: بنكتب علامة للـ SW إنه يبطل يحط ترويسات العزل، وبنعيد
          التحميل مرة واحدة. النطق يفضل شغال بخيط واحد بدل ما يقف. */
       const probeIsolation = () => {
         try {
@@ -3089,37 +3137,42 @@
           const st = window.PhononEngine && window.PhononEngine.getStatus();
           if (st && (st.state === "checking" || st.state === "loading" || st.state === "starting")) return;
           sessionStorage.setItem("croassou_coi_probe", "1");
-          // جهاز عرفنا إن العزل بيكسره: نطمّن العلامة ونشيل العزل فوراً.
+          // العلامة موجودة بس العزل لسه شغال: نسخة الـ SW على الجهاز قديمة.
+          // بنجبر تحديثها ونعيد التحميل مرة واحدة بس.
           if (coiDisabled()) {
-            window.__croassouReloading = true;
-            markCoIDisabled().then(() => window.location.reload());
+            if (!sessionStorage.getItem("croassou_coi_sync")) {
+              sessionStorage.setItem("croassou_coi_sync", "1");
+              window.__croassouReloading = true;
+              syncServiceWorker();
+              window.setTimeout(() => window.location.reload(), 900);
+            }
             return;
           }
           let done = false;
+          const ok = () => {
+            if (done) return;
+            done = true;
+            window.clearTimeout(timer);
+            try { worker.terminate(); } catch (_) { /* تجاهل */ }
+          };
           const fail = () => {
             if (done) return;
             done = true;
-            try { window.__croassouReloading = true; } catch (_) { /* تجاهل */ }
-            markCoIDisabled().then(() => window.location.reload());
-          };
-          const timer = window.setTimeout(fail, 4000);
-          try {
-            const worker = new Worker("js/worker-probe.js");
-            worker.onmessage = () => {
-              if (done) return;
-              done = true;
-              window.clearTimeout(timer);
-              try { worker.terminate(); } catch (_) { /* تجاهل */ }
-            };
-            worker.onerror = () => {
-              window.clearTimeout(timer);
-              try { worker.terminate(); } catch (_) { /* تجاهل */ }
-              fail();
-            };
-          } catch (_) {
             window.clearTimeout(timer);
+            try { window.__croassouReloading = true; } catch (_) { /* تجاهل */ }
+            markCoIDisabled().then(() => window.location.reload(), () => window.location.reload());
+          };
+          const timer = window.setTimeout(ok, 5000);
+          let worker;
+          try {
+            worker = new Worker(new URL("vendor/phonon/worker.js", window.location.href).href, { type: "module" });
+            worker.onerror = fail;
+            worker.onmessage = ok; // مش متوقع رد، لكن لو وصل يبقى شغال
+          } catch (_) {
             fail();
+            return;
           }
+          void worker;
         } catch (_) { /* تجاهل */ }
       };
 
