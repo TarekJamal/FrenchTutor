@@ -7,7 +7,7 @@
   const STORAGE_KEY = "croassou_v1";
   const DAILY_GOAL = 50;
   const MAX_HEARTS = 5;
-  const APP_VERSION = "2.7";
+  const APP_VERSION = "2.8";
 
   const LEVELS = [
     { xp: 0, title: "مبتدئ", fr: "Débutant" },
@@ -765,8 +765,8 @@
           voiceHelp = `<div class="voice-banner">
             <span class="vb-ico">🔈</span>
             <div class="vb-body">
-              <strong>مفيش صوت فرنسي على جهازك</strong>
-              <small>المتصفح ده مش بيدعم تشغيل Phonon. جرّب Chrome أو Edge، أو ثبّت حزمة اللغة الفرنسية من إعدادات النظام.</small>
+              <strong>مفيش صوت فرنسي — هنقرأ بأقرب صوت متاح</strong>
+              <small>المتصفح ده مش بيدعم Phonon، فالتطبيق هيقرأ الفرنساوي بأقرب صوت على جهازك (إنجليزي غالبًا). النطق مش مظبوط ١٠٠٪، لكن مسموع. للأفضل: ثبّت حزمة اللغة الفرنسية من إعدادات النظام.</small>
             </div>
             <button class="btn ghost tiny" data-nav="settings">إعدادات الصوت</button>
           </div>`;
@@ -777,7 +777,7 @@
         <span class="vb-ico">🔈</span>
         <div class="vb-body">
           <strong>صوت النظام مفعّل لكن مفيش صوت فرنسي</strong>
-          <small>ثبّت حزمة اللغة الفرنسية من إعدادات Windows، أو ارجع لمحرّك Phonon من الإعدادات.</small>
+          <small>هنقرأ الفرنساوي بأقرب صوت متاح على الجهاز (إنجليزي غالبًا) بدل السكوت. للأفضل: ثبّت حزمة اللغة الفرنسية، أو ارجع لمحرّك Phonon.</small>
         </div>
         <button class="btn ghost tiny" data-action="open-setup">فعّل Phonon</button>
       </div>`;
@@ -1089,7 +1089,7 @@
         diagText = `${flag} ${pathLabel} · ${gen} · نطق ${played}ث · ${thr}`;
       } else {
         const le = typeof Voice.lastEngine === "function" ? Voice.lastEngine() : "";
-        if (le === "system") diagText = "🔈 النظام — مفيش فرنسي (فعّل Phonon)";
+        if (le === "system") diagText = "🔈 صوت بديل — مفيش فرنسي (فعّل Phonon لنطق مظبوط)";
         else if (le === "phonon") diagText = "🎙️ Phonon — لسه مااشتغلش";
       }
     } catch (_) { /* تجاهل */ }
@@ -1097,7 +1097,7 @@
     const voiceOptions = frVoices.map((v) => `<option value="${attr(v.voiceURI)}" ${state.settings.voice === v.voiceURI ? "selected" : ""}>${esc(v.name)} (${esc(v.lang)})</option>`).join("");
     const systemVoiceControl = frVoices.length
       ? `<select class="select" id="voiceSelect"><option value="">تلقائي — أفضل صوت متاح</option>${voiceOptions}</select>`
-      : `<span class="muted" style="font-size:11px;max-width:190px;text-align:end;line-height:1.6">مفيش أصوات فرنسية ظاهرة. جرّب Chrome أو Edge أو ثبّت صوت فرنسي من إعدادات النظام.</span>`;
+      : `<span class="muted" style="font-size:11px;max-width:190px;text-align:end;line-height:1.6">مفيش صوت فرنسي مثبّت — هنقرأ بأقرب صوت متاح (إنجليزي غالبًا). تقدر تثبّت صوت فرنسي من إعدادات النظام.</span>`;
 
     const phononVoices = phonon ? phonon.voices : [];
     const phononVoiceControl = phononReady

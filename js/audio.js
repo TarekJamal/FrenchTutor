@@ -71,6 +71,18 @@ const Voice = (() => {
     return sa || arVoices[0];
   }
 
+  /* لما مفيش صوت فرنسي خالص: نقرأ بأقرب صوت متاح بدل السكوت —
+     إنجليزي الأول (أفهم للنطق الفرنساوي)، وبعده أي صوت مش عربي. */
+  function pickFallback() {
+    if (!voices.length) return null;
+    const enUS = voices.find((v) => /^en[-_]US/i.test(v.lang || ""));
+    if (enUS) return enUS;
+    const en = voices.find((v) => /^en/i.test(v.lang || ""));
+    if (en) return en;
+    const nonAr = voices.find((v) => !/^ar/i.test(v.lang || ""));
+    return nonAr || voices[0];
+  }
+
   /* لازم الصوتين (Phonon وصوت النظام) مايشتغلوش في نفس الوقت:
      التشغيل المزدوج بيعمل تقطيع وصوت غير واضح. */
   function stopPhonon() {
@@ -153,8 +165,15 @@ const Voice = (() => {
     u.rate = rate;
     u.pitch = options.pitch == null ? 1 : options.pitch;
     u.volume = 1;
-    const voice = lang.toLowerCase().startsWith("fr") ? pickFr(options.voiceURI) : pickAr();
-    if (voice) u.voice = voice;
+    const isFr = lang.toLowerCase().startsWith("fr");
+    let voice = isFr ? pickFr(options.voiceURI) : pickAr();
+    if (!voice && isFr && options.fallbackVoice) voice = pickFallback();
+    if (voice) {
+      u.voice = voice;
+      /* صوت بديل مش فرنسي: لازم lang بتاع الـ utterance يطابق لغة
+         الصوت، وإلا كروم بيرفض ينطق ويسكت. */
+      if (isFr && !/^fr/i.test(voice.lang || "")) u.lang = voice.lang || lang;
+    }
     return u;
   }
 
@@ -410,9 +429,14 @@ const Voice = (() => {
         if (window.console && console.debug) console.debug("[audio] Phonon →", text);
         return engine.speak(text, { rate: options.rate, onend: options.onend, onerror: options.onerror });
       }
-      // مفيش Phonon ومفيش صوت فرنسي على النظام: ماننطقش الفرنسي بصوت
-      // إنجليزي غلط — الأفضل نسكت بدل النطق الغلط.
-      if (!frVoices.length) return false;
+      // مفيش Phonon ومفيش صوت فرنسي على النظام: بدل ما نسكت، نقرأ
+      // الفرنساوي بأقرب صوت متاح على الجهاز (إنجليزي غالبًا). النطق
+      // مش مظبوط ١٠٠٪ بس المستخدم يسمع الكلمة بدل السكوت.
+      if (!frVoices.length) {
+        if (!voices.length) return false;
+        if (window.console && console.debug) console.debug("[audio] System fallback →", text);
+        return speak(text, Object.assign({ lang: "fr-FR", fallbackVoice: true }, opts || {}));
+      }
       if (window.console && console.debug) console.debug("[audio] System fr-FR →", text);
       return speak(text, Object.assign({ lang: "fr-FR" }, opts || {}));
     },
@@ -426,7 +450,9 @@ const Voice = (() => {
     getFrVoices() { return frVoices.slice(); },
     getArVoices() { return arVoices.slice(); },
     hasArabic() { return arVoices.length > 0; },
-    hasFrench() { return frVoices.length > 0 || !!phonon(); },
+    /* «فيه نطق فرنسي» يعني فيه مصدر يقرأ الفرنساوي: صوت فرنسي، أو
+       Phonon، أو صوت بديل متاح (إنجليزي) هنقرأ بيه بدل السكوت. */
+    hasFrench() { return frVoices.length > 0 || voices.length > 0 || !!phonon(); },
     systemHasFrench() { return frVoices.length > 0; },
     usingPhonon() { return !!phonon(); },
     lastEngine() { return lastEngine; },
