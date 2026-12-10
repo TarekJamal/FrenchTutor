@@ -7,7 +7,7 @@
   const STORAGE_KEY = "croassou_v1";
   const DAILY_GOAL = 50;
   const MAX_HEARTS = 5;
-  const APP_VERSION = "2.6";
+  const APP_VERSION = "2.7";
 
   const LEVELS = [
     { xp: 0, title: "مبتدئ", fr: "Débutant" },

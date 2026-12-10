@@ -102,7 +102,7 @@ window.PhononEngine = (() => {
   const PCM_CACHE_MAX_SAMPLES = 3.2e6;
   const PCM_CACHE_MAX_TEXT = 200;
 
-  function rememberPcm(key, pcm) {
+  function cacheInMemory(key, pcm) {
     if (pcmCache.has(key) || pcm.length > PCM_CACHE_MAX_SAMPLES) return;
     pcmCache.set(key, pcm);
     pcmCacheSamples += pcm.length;
@@ -113,9 +113,131 @@ window.PhononEngine = (() => {
     }
   }
 
+  function rememberPcm(key, pcm) {
+    if (pcmCache.has(key) || pcm.length > PCM_CACHE_MAX_SAMPLES) return;
+    cacheInMemory(key, pcm);
+    // وبعد ما نحفظه في الذاكرة، نحفظ نسخة على القرص كمان (بدون انتظار).
+    savePcmToDisk(key, pcm).catch(() => { /* تجاهل */ });
+  }
+
   function clearPcmCache() {
     pcmCache.clear();
     pcmCacheSamples = 0;
+  }
+
+  /* ---------- كاش القرص ----------
+     الكاش اللي فوق في الذاكرة بس، بيتفضّى مع كل قفل للتطبيق. هنا بنحفظ
+     نفس المقاطع على القرص (Cache API) عشان الكلمات اللي سمعتها قبل كده
+     تشتغل فوراً حتى بعد ما تقفل وتفتح. الاسم **مش** بيبدأ بـ «croassou-»
+     عشان الـ Service Worker مايمسحهوش مع تحديثات كاش التطبيق. */
+  const PCM_STORE = "speech-pcm-v1";
+  const PCM_INDEX_KEY = "croassou_pcm_index_v1";
+  const PCM_DISK_MAX_ENTRIES = 320;
+  const PCM_DISK_MAX_BYTES = 2.4e7;
+
+  function pcmDiskKey(key, sampleRate) {
+    const text = String(key);
+    const at = text.indexOf("\u0000");
+    const voice = at < 0 ? "" : text.slice(0, at);
+    const phrase = at < 0 ? text : text.slice(at + 1);
+    return "https://phonon-pcm.local/pcm?r=" + (sampleRate || 24000) +
+      "&v=" + encodeURIComponent(voice) +
+      "&t=" + encodeURIComponent(phrase);
+  }
+
+  function readPcmIndex() {
+    try {
+      const raw = window.localStorage.getItem(PCM_INDEX_KEY);
+      const list = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(list)) return [];
+      return list.filter((e) => e && typeof e.k === "string");
+    } catch (_) { return []; }
+  }
+
+  function writePcmIndex(list) {
+    try { window.localStorage.setItem(PCM_INDEX_KEY, JSON.stringify(list)); } catch (_) { /* تجاهل */ }
+  }
+
+  function touchPcmIndex(url, bytes) {
+    const list = readPcmIndex().filter((e) => e.k !== url);
+    list.push({ k: url, b: bytes || 0, t: Date.now() });
+    writePcmIndex(list);
+  }
+
+  /* قبل أي كتابة: نشيل الأقدم لو زاد عدد المقاطع أو مساحتها،
+     ونحترم حصة التخزين المتاحة على الجهاز (J6 مساحته ضيّقة). */
+  async function trimPcmStore(store, incoming) {
+    const list = readPcmIndex();
+    if (!list.length) return true;
+    let total = list.reduce((n, e) => n + (e.b || 0), 0);
+    let budget = PCM_DISK_MAX_BYTES;
+    try {
+      if (navigator.storage && navigator.storage.estimate) {
+        const est = await navigator.storage.estimate();
+        if (est && est.quota) {
+          const free = est.quota * 0.85 - (est.usage || 0);
+          budget = Math.max(0, Math.min(budget, free));
+        }
+      }
+    } catch (_) { /* تجاهل */ }
+    let cut = 0;
+    while (cut < list.length &&
+      ((list.length - cut) >= PCM_DISK_MAX_ENTRIES || total + incoming > budget)) {
+      total -= list[cut].b || 0;
+      cut++;
+    }
+    for (let i = 0; i < cut; i++) {
+      try { await store.delete(list[i].k); } catch (_) { /* تجاهل */ }
+    }
+    if (cut) writePcmIndex(list.slice(cut));
+    return total + incoming <= budget;
+  }
+
+  async function savePcmToDisk(key, pcm) {
+    const sampleRate = (tts && tts.sampleRate) || 24000;
+    const bytes = pcm.length * 2;
+    if (!bytes || bytes > 2.4e6) return; // مقطع أكبر من ~50 ثانية مش بنحفظه
+    try {
+      if (!window.caches) return;
+      const store = await window.caches.open(PCM_STORE);
+      if (!store) return;
+      const url = pcmDiskKey(key, sampleRate);
+      if (!(await trimPcmStore(store, bytes + 2048))) return;
+      const buffer = new ArrayBuffer(bytes);
+      const view = new DataView(buffer);
+      for (let i = 0; i < pcm.length; i++) {
+        const s = Math.max(-1, Math.min(1, pcm[i]));
+        view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      }
+      await store.put(url, new Response(buffer, {
+        headers: {
+          "content-type": "application/octet-stream",
+          "content-length": String(bytes)
+        }
+      }));
+      touchPcmIndex(url, bytes);
+    } catch (_) { /* الكاش على القرص رفاهية — لو فشل بنكمّل عادي */ }
+  }
+
+  async function loadPcmFromDisk(key) {
+    try {
+      if (!window.caches) return null;
+      const sampleRate = (tts && tts.sampleRate) || 24000;
+      const url = pcmDiskKey(key, sampleRate);
+      const store = await window.caches.open(PCM_STORE);
+      if (!store) return null;
+      const hit = await store.match(url);
+      if (!hit) return null;
+      const buffer = await hit.arrayBuffer();
+      const count = Math.floor(buffer.byteLength / 2);
+      if (!count) return null;
+      const view = new DataView(buffer);
+      const pcm = new Float32Array(count);
+      for (let i = 0; i < count; i++) pcm[i] = view.getInt16(i * 2, true) / 0x8000;
+      cacheInMemory(key, pcm);
+      touchPcmIndex(url, buffer.byteLength);
+      return pcm;
+    } catch (_) { return null; }
   }
 
   /* ---------- أدوات ---------- */
@@ -435,6 +557,25 @@ window.PhononEngine = (() => {
      لو السياق مقفول على الموبايل عشان نجرّب عنصر الوسائط.
      المقطع بيوصل معدّل السرعة بالفعل، فبينتشغّل دايماً بسرعة 1 —
      تغيير playbackRate مباشرةً بيقطع الصوت على أندرويد. */
+  /* إعادة تشكيل لمعدّل عيّنات مختلف. بعض نسخ Chromium بتشغّل
+     مقطع 24kHz جوّه سياق 48kHz بسرعة نص (صوت بطيء وأخفض). فبنطابق
+     عيّنات المقطع مع معدّل السياق قبل ما نعمل الـ buffer. */
+  function resamplePcm(pcm, from, to) {
+    if (!(from > 0) || !(to > 0) || Math.abs(from - to) < 1) return pcm;
+    const outLen = Math.max(1, Math.round(pcm.length * to / from));
+    const out = new Float32Array(outLen);
+    const step = from / to;
+    for (let i = 0; i < outLen; i++) {
+      const pos = i * step;
+      const i0 = pos | 0;
+      const frac = pos - i0;
+      const a = pcm[i0] || 0;
+      const b = i0 + 1 < pcm.length ? pcm[i0 + 1] : a;
+      out[i] = a + (b - a) * frac;
+    }
+    return out;
+  }
+
   async function playViaWebAudio(pcm, sampleRate, mine, onStart, final, onDone) {
     const audio = ensureContext();
     if (!audio) return false;
@@ -444,8 +585,10 @@ window.PhononEngine = (() => {
     if (!running || mine !== seq) return false;
 
     try {
-      const buffer = audio.createBuffer(1, pcm.length, sampleRate);
-      buffer.getChannelData(0).set(pcm);
+      const ctxRate = audio.sampleRate || sampleRate;
+      const data = resamplePcm(pcm, sampleRate, ctxRate);
+      const buffer = audio.createBuffer(1, data.length, ctxRate);
+      buffer.getChannelData(0).set(data);
 
       const src = audio.createBufferSource();
       src.buffer = buffer;
@@ -1082,12 +1225,18 @@ window.PhononEngine = (() => {
     // بنولّد بنفس تقسيم النطق (قطعة قطعة) عشان لما المستخدم يدوس
     // على الكلمة يلاقيها متخزّنة بنفس المفاتيح وتشتغل فوراً.
     const segments = splitSpeech(String(text));
-    const missing = segments.filter((seg) => !pcmCache.has(voiceName + "\u0000" + seg));
-    if (!missing.length) return true;
     const ac = new AbortController();
     prewarmController = ac;
     try {
-      for (const segment of missing) {
+      for (const segment of segments) {
+        if (ac.signal.aborted) return false;
+        const segKey = voiceName + "\u0000" + segment;
+        if (pcmCache.has(segKey)) continue;
+        // موجود على القرص من جلسة قديمة؟ مش محتاج توليد.
+        if (await loadPcmFromDisk(segKey)) {
+          if (ac.signal.aborted) return false;
+          continue;
+        }
         if (ac.signal.aborted) return false;
         const parts = [];
         let total = 0;
@@ -1102,7 +1251,7 @@ window.PhononEngine = (() => {
         const pcm = new Float32Array(total);
         let offset = 0;
         for (const part of parts) { pcm.set(part, offset); offset += part.length; }
-        rememberPcm(voiceName + "\u0000" + segment, pcm);
+        rememberPcm(segKey, pcm);
       }
       return true;
     } catch (_) {
@@ -1170,10 +1319,32 @@ window.PhononEngine = (() => {
     };
 
     const segments = splitSpeech(String(text));
+    // بنبدأ توليد أول قطعة فوراً.
+    let nextJob = prepareSegment(segments[0], mine);
+
     for (let i = 0; i < segments.length; i++) {
       if (mine !== seq) return true;
       const isLast = i === segments.length - 1;
-      const ok = await speakSegment(segments[i], rate, mine, notifyStart, isLast);
+      const prep = await nextJob;
+      if (mine !== seq) return true;
+      if (!prep) {
+        if (mine !== seq) return true;
+        allowSleep();
+        controller = null;
+        if (started) {
+          emitEnd(mine);
+        } else {
+          pendingEnd = null;
+          if (typeof options.onerror === "function") { try { options.onerror(); } catch (_) { /* تجاهل */ } }
+        }
+        return false;
+      }
+
+      /* توليد القطعة اللي بعدها يبدأ دلوقتي — وقت ما القطعة الحالية
+         بتتشغّل — عشان مايبقاش فيه صمت طويل بين القطع على J6. */
+      if (!isLast) nextJob = prepareSegment(segments[i + 1], mine);
+
+      const ok = await playSegment(segments[i], prep, rate, mine, notifyStart, isLast);
       if (!ok) {
         if (mine !== seq) return true;
         allowSleep();
@@ -1191,10 +1362,64 @@ window.PhononEngine = (() => {
     return true;
   }
 
-  /* قطعة واحدة من النص: توليد + تشغيل + استنى نهايتها. */
-  async function speakSegment(text, rate, mine, notifyStart, isLast) {
+  /* توليد (أو استرجاع من الكاش) قطعة واحدة. بيرجّع null لو حصل خطأ
+     أو اتلغى النطق قبل ما يخلص. */
+  async function prepareSegment(text, mine) {
     const key = voiceName + "\u0000" + String(text);
-    const sampleRate = tts.sampleRate || 24000;
+    const sampleRate = (tts && tts.sampleRate) || 24000;
+    try {
+      let pcm = pcmCache.get(key);
+      let cached = !!pcm;
+      // الذاكرة فاضية بعد قفل التطبيق؟ نشوف كاش القرص قبل التوليد.
+      if (!pcm) {
+        pcm = await loadPcmFromDisk(key);
+        if (mine !== seq) return null;
+        cached = !!pcm;
+      }
+      const genStart = Date.now();
+
+      if (!pcm) {
+        const parts = [];
+        let total = 0;
+        const signal = controller ? controller.signal : undefined;
+        for await (const chunk of tts.stream(String(text), { voice: voiceName, signal })) {
+          if (mine !== seq) return null;
+          if (!chunk || !chunk.length) continue;
+          parts.push(chunk);
+          total += chunk.length;
+        }
+        if (mine !== seq) return null;
+        if (!total) return { text: String(text), pcm: null, sampleRate, cached: false, genMs: 0 };
+
+        pcm = new Float32Array(total);
+        let offset = 0;
+        for (const part of parts) {
+          pcm.set(part, offset);
+          offset += part.length;
+        }
+        if (String(text).length <= PCM_CACHE_MAX_TEXT) rememberPcm(key, pcm);
+      }
+
+      return {
+        text: String(text),
+        pcm,
+        sampleRate,
+        cached,
+        genMs: cached ? 0 : Math.max(0, Date.now() - genStart)
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /* تشغيل قطعة واحدة والانتظار لحد ما تخلص. */
+  async function playSegment(text, prep, rate, mine, notifyStart, isLast) {
+    if (!prep || !prep.pcm) {
+      if (isLast) emitEnd(mine);
+      return true;
+    }
+    const pcm = prep.pcm;
+    const sampleRate = prep.sampleRate;
 
     // إشارة «القطعة خلصت» — بنستناها قبل ما نبدأ اللي بعدها.
     let ended = null;
@@ -1206,45 +1431,11 @@ window.PhononEngine = (() => {
     };
 
     try {
-      // نجمع نطق القطعة بالكامل (أو نجيبه من الكاش) ونشغّلها كمقطع واحد.
-      // ده يمنع الفجوات والتقطيع جوّه القطعة الواحدة.
-      let pcm = pcmCache.get(key);
-      const cached = !!pcm;
-      const genStart = Date.now();
-
-      if (!pcm) {
-        const parts = [];
-        let total = 0;
-        for await (const chunk of tts.stream(String(text), {
-          voice: voiceName,
-          signal: controller.signal
-        })) {
-          if (mine !== seq) return true;
-          if (!chunk || !chunk.length) continue;
-          parts.push(chunk);
-          total += chunk.length;
-        }
-        if (mine !== seq) return true;
-
-        if (!total) {
-          if (isLast) emitEnd(mine);
-          return true;
-        }
-
-        pcm = new Float32Array(total);
-        let offset = 0;
-        for (const part of parts) {
-          pcm.set(part, offset);
-          offset += part.length;
-        }
-        if (String(text).length <= PCM_CACHE_MAX_TEXT) rememberPcm(key, pcm);
-      }
-
       if (mine !== seq) return true;
 
       resetLastPlay(text, pcm.length, sampleRate);
-      lastPlay.cached = cached;
-      lastPlay.genMs = cached ? 0 : Math.max(0, Date.now() - genStart);
+      lastPlay.cached = prep.cached;
+      lastPlay.genMs = prep.genMs;
 
       /* اختيار مسار التشغيل:
          1) WebAudio (المسار الافتراضي — أثبت على سامسونج).
@@ -1289,9 +1480,10 @@ window.PhononEngine = (() => {
      عند نهاية الجملة أو الفاصلة، ونولّد وننطق كل قطعة لوحدها — أول كلام
      بيوصل أسرع بكتير، والوقفة بين القطع بتبان زي وقفة طبيعية. */
   const SPEECH_SEGMENT_MAX = 72;
+  const SPEECH_FIRST_MAX = 42;
   function splitSpeech(text) {
     const clean = String(text).replace(/\s+/g, " ").trim();
-    if (!clean || clean.length <= SPEECH_SEGMENT_MAX) return [clean];
+    if (!clean || clean.length <= SPEECH_FIRST_MAX) return [clean];
 
     const sentences = clean.match(/[^.!?…]+[.!?…]*/g) || [clean];
     const pieces = [];
@@ -1326,6 +1518,18 @@ window.PhononEngine = (() => {
         merged.push(piece);
       }
     }
+
+    /* أول قطعة نخليها أقصر شوية (≈42 حرف). هي اللي بتحدد مدة الانتظار
+       الأول على الأجهزة البطيئة، والباقي بيتولّد في الخلفية أثناء النطق
+       فمش بيزوّد وقت. */
+    if (merged.length && merged[0].length > SPEECH_FIRST_MAX) {
+      const first = merged[0];
+      let cut = first.lastIndexOf(" ", SPEECH_FIRST_MAX);
+      if (cut < 18) cut = first.indexOf(" ", SPEECH_FIRST_MAX);
+      if (cut > 0) {
+        merged.splice(0, 1, first.slice(0, cut).trim(), first.slice(cut).trim());
+      }
+    }
     return merged.length ? merged : [clean];
   }
 
@@ -1348,6 +1552,9 @@ window.PhononEngine = (() => {
     }
     tts = null;
     try { await caches.delete(CACHE_NAME); } catch (_) { /* تجاهل */ }
+    // النطق المحفوظ على القرص بيخص نفس الموديل، فبيتمسح معاه.
+    try { await caches.delete(PCM_STORE); } catch (_) { /* تجاهل */ }
+    try { window.localStorage.removeItem(PCM_INDEX_KEY); } catch (_) { /* تجاهل */ }
     setStatus({ state: "idle", percent: 0, loaded: 0, total: 0, file: "", device: "", threads: 0, error: "" });
   }
 
